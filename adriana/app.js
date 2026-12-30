@@ -44,6 +44,8 @@ const uiState = {
   faceDetectedFrames: 0,
   facePrevFrameLuma: null,
   faceCapturedDigest: null,
+  faceCapturedPhoto: null,
+  faceForceUpdatePhoto: false,
   faceScanTimers: [],
   // Modal Termo tab
   modalTermoTab: 'termo',
@@ -76,6 +78,114 @@ function getInitials(name) {
   if (parts.length === 0) return 'EP';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function renderEmployeeAvatarHTML(emp, sizeClass = 'w-11 h-11', radiusClass = 'rounded-xl', textClass = 'text-sm', showFaceBadge = false) {
+  if (!emp) return '';
+  const badge = showFaceBadge && emp.facePhoto
+    ? `<span title="Foto cadastrada via Face ID" class="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 border-2 border-white text-white flex items-center justify-center text-[9px] font-extrabold shadow-sm">✓</span>`
+    : '';
+  if (emp.facePhoto) {
+    return `
+      <div class="relative ${sizeClass} shrink-0">
+        <img src="${emp.facePhoto}" alt="${escapeHtml(emp.name)}" class="w-full h-full ${radiusClass} object-cover border border-slate-200 shadow-sm bg-slate-100" />
+        ${badge}
+      </div>
+    `;
+  }
+  return `
+    <div class="relative ${sizeClass} ${radiusClass} bg-gradient-to-br ${emp.avatarBg} text-white font-display font-bold ${textClass} flex items-center justify-center shrink-0 shadow-sm">
+      ${getInitials(emp.name)}
+    </div>
+  `;
+}
+
+function captureFacePortraitFromVideo() {
+  try {
+    const videoEl = document.getElementById('faceid-webcam-video');
+    if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) return null;
+    const vw = videoEl.videoWidth;
+    const vh = videoEl.videoHeight;
+    const side = Math.min(vw, vh);
+    const sx = (vw - side) / 2;
+    const sy = (vh - side) / 2;
+    const out = document.createElement('canvas');
+    out.width = 256;
+    out.height = 256;
+    const ctx = out.getContext('2d');
+    if (!ctx) return null;
+    if (uiState.webcamFacingMode === 'user') {
+      ctx.translate(256, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(videoEl, sx, sy, side, side, 0, 0, 256, 256);
+    return out.toDataURL('image/jpeg', 0.84);
+  } catch (_) {
+    return null;
+  }
+}
+
+function resizeImageFileToSquareDataUrl(file, size = 256) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Imagem inválida'));
+      img.onload = () => {
+        const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) / 2;
+        const sy = (img.height - side) / 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.84));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleFaceIdPhotoUpload(inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  try {
+    const dataUrl = await resizeImageFileToSquareDataUrl(file, 256);
+    uiState.faceCapturedPhoto = dataUrl;
+    const emp = appState.employees.find(e => e.id === uiState.deliveryEmpId);
+    if (emp && emp.facePhoto) {
+      uiState.faceForceUpdatePhoto = true;
+    }
+    renderMain();
+    showToast('Foto Facial Pronta!', 'Clique em "Iniciar Leitura Face ID" para validar e cadastrar a foto na ficha do colaborador.', 'info');
+  } catch (_) {
+    showToast('Erro ao carregar foto', 'Escolha um arquivo de imagem válido (JPG, PNG ou WebP).', 'danger');
+  }
+}
+
+async function handleEmployeeProfilePhotoUpload(empId, inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  const emp = appState.employees.find(e => e.id === empId);
+  if (!emp) return;
+  try {
+    const dataUrl = await resizeImageFileToSquareDataUrl(file, 256);
+    emp.facePhoto = dataUrl;
+    const now = new Date();
+    emp.faceEnrolledAt = `${getTodayISO()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    saveAppState(appState);
+    renderAll();
+    showToast('Foto do Colaborador Atualizada!', `Foto facial de ${emp.name} salva na ficha e vinculada ao Face ID.`, 'success');
+  } catch (_) {
+    showToast('Erro ao atualizar foto', 'Escolha um arquivo de imagem válido (JPG, PNG ou WebP).', 'danger');
+  }
+}
+
+function toggleFaceForceUpdatePhoto(checked) {
+  uiState.faceForceUpdatePhoto = !!checked;
 }
 
 function showToast(title, message, type = 'success') {
@@ -768,9 +878,7 @@ function renderDashboardView() {
                 }">
                   <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                     <div class="flex items-center gap-2.5 min-w-0 flex-1">
-                      <div class="w-8 h-8 rounded-full bg-gradient-to-br ${m.employee.avatarBg} text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
-                        ${getInitials(m.employee.name)}
-                      </div>
+                      ${renderEmployeeAvatarHTML(m.employee, 'w-8 h-8', 'rounded-full', 'text-xs', false)}
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-1.5 flex-wrap">
                           <span class="font-semibold text-xs text-navy-900 leading-tight">${escapeHtml(m.employee.name)}</span>
@@ -967,6 +1075,8 @@ function initDeliveryItemsForEmployee(empId, preSelectCode = null, preMotivo = n
 
 function selectDeliveryEmployee(empId) {
   uiState.deliveryEmpId = empId;
+  uiState.faceCapturedPhoto = null;
+  uiState.faceForceUpdatePhoto = false;
   initDeliveryItemsForEmployee(empId);
   uiState.deliveryStep = 2;
   renderMain();
@@ -1029,6 +1139,10 @@ function getDeliverySelectedList() {
 
 function goDeliveryStep(step) {
   if (step !== 3) stopWebcamStream();
+  if (step === 1) {
+    uiState.faceCapturedPhoto = null;
+    uiState.faceForceUpdatePhoto = false;
+  }
   uiState.deliveryStep = step;
   uiState.deliveryScanning = false;
   uiState.deliveryScanStage = 0;
@@ -1331,8 +1445,12 @@ function runBiometricFaceScan() {
   updateFaceDetectorHUD('SCANNING');
   updateScanOverlayDOM();
 
-  // Captura hash SHA-256 real do frame biométrico durante o scan
+  // Captura foto facial real da câmera (para cadastrar no 1º Face ID!) + hash SHA-256
   const emp = appState.employees.find(e => e.id === uiState.deliveryEmpId);
+  if (uiState.deliveryFaceMode === 'cam') {
+    const snap = captureFacePortraitFromVideo();
+    if (snap) uiState.faceCapturedPhoto = snap;
+  }
   captureFrameRealHash(`${emp ? emp.matricula : 'EPI'}|${Date.now()}`).then(h => {
     uiState.faceCapturedDigest = h;
   });
@@ -1348,6 +1466,11 @@ function runBiometricFaceScan() {
       if (uiState.view !== 'delivery' || uiState.deliveryStep !== 3) return;
       uiState.deliveryScanStage = s.stage;
       uiState.deliveryScanProgress = s.progress;
+      // Atualiza captura da câmera no pico de estabilidade (estágio 2)
+      if (s.stage === 2 && uiState.deliveryFaceMode === 'cam') {
+        const freshSnap = captureFacePortraitFromVideo();
+        if (freshSnap) uiState.faceCapturedPhoto = freshSnap;
+      }
       updateScanOverlayDOM();
       if (s.stage === 4) {
         const doneTid = setTimeout(() => {
@@ -1364,10 +1487,16 @@ function updateScanOverlayDOM() {
   const bar = document.getElementById('faceid-progress-bar');
   const txt = document.getElementById('faceid-stage-text');
   const pct = document.getElementById('faceid-progress-pct');
+  const emp = appState.employees.find(e => e.id === uiState.deliveryEmpId);
+  const isFirstFace = emp && !emp.facePhoto;
   const labels = {
     1: '1/4 · Liveness 3D — Detecção de presença ativa...',
-    2: '2/4 · Mapeamento vetorial — 128 pontos biométricos...',
-    3: '3/4 · Match Facial Aprovado — Confiança 99,4%!',
+    2: isFirstFace
+      ? '2/4 · 1º Face ID — Capturando foto para cadastro do colaborador...'
+      : '2/4 · Mapeamento vetorial — Comparando com foto cadastrada...',
+    3: isFirstFace
+      ? '3/4 · Cadastro biométrico & foto facial aprovados (99,4%)!'
+      : '3/4 · Match Facial Aprovado — Confiança 99,4%!',
     4: '4/4 · Selo SHA-256 gerado · Enviando Termo WhatsApp & E-mail...'
   };
   if (bar) bar.style.width = `${uiState.deliveryScanProgress}%`;
@@ -1376,6 +1505,11 @@ function updateScanOverlayDOM() {
 }
 
 function finalizeBiometricDelivery() {
+  // Última captura nítida antes de desligar a webcam
+  if (uiState.deliveryFaceMode === 'cam') {
+    const finalSnap = captureFacePortraitFromVideo();
+    if (finalSnap) uiState.faceCapturedPhoto = finalSnap;
+  }
   stopWebcamStream();
   const emp = appState.employees.find(e => e.id === uiState.deliveryEmpId);
   const role = getRoleById(emp.currentRoleId);
@@ -1392,6 +1526,20 @@ function finalizeBiometricDelivery() {
   const deliveryId = `del-${Date.now()}`;
   const hash = uiState.faceCapturedDigest || generatePseudoSHA256(`${protocol}|${emp.matricula}|${dateISO}|${timeStr}|${selected.map(s => s.code).join(',')}`);
   uiState.faceCapturedDigest = null;
+
+  // CADASTRO AUTOMÁTICO DA FOTO DO FUNCIONÁRIO NO 1º FACE ID (ou atualização solicitada)
+  const isFirstEnrollment = !emp.facePhoto;
+  let facePhotoEnrolledNow = false;
+  let facePhotoUpdatedNow = false;
+  if (uiState.faceCapturedPhoto && (isFirstEnrollment || uiState.faceForceUpdatePhoto)) {
+    emp.facePhoto = uiState.faceCapturedPhoto;
+    emp.faceEnrolledAt = `${dateISO} ${timeStr}`;
+    facePhotoEnrolledNow = isFirstEnrollment;
+    facePhotoUpdatedNow = !isFirstEnrollment;
+  }
+  const deliveryPhotoSnapshot = uiState.faceCapturedPhoto || emp.facePhoto || null;
+  uiState.faceCapturedPhoto = null;
+  uiState.faceForceUpdatePhoto = false;
 
   // Marca itens ativos anteriores do mesmo código como SUBSTITUIDO
   const selectedCodes = new Set(selected.map(s => s.code));
@@ -1421,6 +1569,9 @@ function finalizeBiometricDelivery() {
     livenessApproved: true,
     biometriaScore: 99.4,
     biometriaHash: hash,
+    facePhotoSnapshot: deliveryPhotoSnapshot,
+    facePhotoEnrolledNow,
+    facePhotoUpdatedNow,
     ddsRealizado: uiState.deliveryDdsChecked,
     whatsappSent: true,
     emailSent: true,
@@ -1453,8 +1604,12 @@ function finalizeBiometricDelivery() {
 
   renderAll();
   showToast(
-    `Entrega ${protocol} Confirmada via Face ID!`,
-    `Termo NR-06 gerado e enviado automaticamente para WhatsApp (${emp.whatsapp}) e E-mail (${emp.email}).`,
+    facePhotoEnrolledNow
+      ? `1º Face ID Confirmado · Foto de ${emp.name} Cadastrada!`
+      : `Entrega ${protocol} Confirmada via Face ID!`,
+    facePhotoEnrolledNow
+      ? `Foto salva automaticamente na ficha do colaborador e Termo ${protocol} enviado via WhatsApp (${emp.whatsapp}) e E-mail.`
+      : `Termo NR-06 gerado e enviado automaticamente para WhatsApp (${emp.whatsapp}) e E-mail (${emp.email}).`,
     'success'
   );
 }
@@ -1561,9 +1716,7 @@ function renderDeliveryView() {
                   }">
                   <div class="flex items-start justify-between gap-3">
                     <div class="flex items-center gap-3 min-w-0">
-                      <div class="w-11 h-11 rounded-xl bg-gradient-to-br ${emp.avatarBg} text-white font-display font-bold text-sm flex items-center justify-center shrink-0 shadow-sm">
-                        ${getInitials(emp.name)}
-                      </div>
+                      ${renderEmployeeAvatarHTML(emp, 'w-11 h-11', 'rounded-xl', 'text-sm', true)}
                       <div class="min-w-0">
                         <div class="font-display font-bold text-sm text-navy-900 group-hover:text-emerald-700 transition truncate">${escapeHtml(emp.name)}</div>
                         <div class="text-[11px] font-mono text-slate-500">Mat. ${emp.matricula} · ${escapeHtml(dept.name)}</div>
@@ -1572,6 +1725,9 @@ function renderDeliveryView() {
                   </div>
                   <div class="mt-3 flex flex-wrap items-center gap-1.5">
                     <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold">${escapeHtml(role.name)}</span>
+                    ${emp.facePhoto
+                      ? '<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-semibold">📷 Foto Face ID</span>'
+                      : '<span class="px-2 py-0.5 rounded-md bg-cyan-50 text-cyan-700 border border-cyan-200 text-[10.5px] font-semibold">🆕 1º Face ID cadastra foto</span>'}
                     ${m.hasRoleChange ? '<span class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10.5px] font-semibold">Promovido</span>' : ''}
                     ${m.expiredCount > 0 ? `<span class="px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 text-[10.5px] font-semibold">${m.expiredCount} vencido</span>` : ''}
                   </div>
@@ -1615,9 +1771,7 @@ function renderDeliveryView() {
         <!-- Collaborator Context Bar -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-exec p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div class="flex items-center gap-3.5">
-            <div class="w-12 h-12 rounded-xl bg-gradient-to-br ${emp.avatarBg} text-white font-display font-bold text-base flex items-center justify-center shrink-0">
-              ${getInitials(emp.name)}
-            </div>
+            ${renderEmployeeAvatarHTML(emp, 'w-12 h-12', 'rounded-xl', 'text-base', true)}
             <div>
               <div class="flex flex-wrap items-center gap-2">
                 <h2 class="font-display font-bold text-base text-navy-900">${escapeHtml(emp.name)}</h2>
@@ -1805,9 +1959,7 @@ function renderDeliveryView() {
                 <button onclick="goDeliveryStep(2)" class="text-xs font-semibold text-slate-500 hover:text-navy-900">← Editar EPIs</button>
               </div>
               <div class="flex items-center gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
-                <div class="w-11 h-11 rounded-xl bg-gradient-to-br ${emp.avatarBg} text-white font-display font-bold text-sm flex items-center justify-center shrink-0">
-                  ${getInitials(emp.name)}
-                </div>
+                ${renderEmployeeAvatarHTML(emp, 'w-11 h-11', 'rounded-xl', 'text-sm', true)}
                 <div class="min-w-0">
                   <div class="font-display font-bold text-sm text-navy-900 truncate">${escapeHtml(emp.name)}</div>
                   <div class="text-xs text-slate-500 truncate">${escapeHtml(role.name)} · Mat. ${emp.matricula}</div>
@@ -1868,8 +2020,49 @@ function renderDeliveryView() {
               </div>
             </div>
 
+            <!-- First Face ID Auto Photo Registration Banner -->
+            <div class="w-full mt-3.5 z-10">
+              ${!emp.facePhoto ? `
+                <div class="rounded-xl bg-cyan-500/15 border border-cyan-400/35 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-left">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    ${uiState.faceCapturedPhoto
+                      ? `<img src="${uiState.faceCapturedPhoto}" alt="Prévia Face ID" class="w-9 h-9 rounded-lg object-cover border border-emerald-400 shrink-0" />`
+                      : `<span class="w-8 h-8 rounded-lg bg-cyan-400/20 text-cyan-300 flex items-center justify-center text-sm shrink-0">📸</span>`}
+                    <div class="min-w-0">
+                      <div class="text-xs font-display font-bold text-cyan-200 leading-tight">
+                        ${uiState.faceCapturedPhoto ? '✓ Foto pronta para cadastro no 1º Face ID!' : '1º Face ID · Foto será cadastrada automaticamente'}
+                      </div>
+                      <div class="text-[11px] text-slate-300 leading-snug mt-0.5">
+                        ${uiState.deliveryFaceMode === 'cam'
+                          ? 'A foto real da câmera será salva na ficha do colaborador ao confirmar.'
+                          : (uiState.faceCapturedPhoto ? 'Ao confirmar o Face ID, esta foto será gravada na ficha.' : 'Use a Câmera Real ou selecione uma foto para já cadastrar na ficha.')}
+                      </div>
+                    </div>
+                  </div>
+                  <label class="cursor-pointer inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-[11px] font-bold text-white transition shrink-0 whitespace-nowrap">
+                    <span>📷 ${uiState.faceCapturedPhoto ? 'Trocar Foto' : 'Tirar / Escolher Foto'}</span>
+                    <input type="file" accept="image/*" capture="user" onchange="handleFaceIdPhotoUpload(this)" class="hidden" />
+                  </label>
+                </div>
+              ` : `
+                <div class="rounded-xl bg-emerald-500/12 border border-emerald-400/30 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-left">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <img src="${uiState.faceCapturedPhoto || emp.facePhoto}" alt="${escapeHtml(emp.name)}" class="w-8 h-8 rounded-lg object-cover border border-emerald-400/60 shrink-0" />
+                    <div class="min-w-0">
+                      <div class="text-[11px] font-display font-bold text-emerald-300">✓ Foto Face ID cadastrada na ficha</div>
+                      <div class="text-[10.5px] text-slate-300 truncate">${emp.faceEnrolledAt ? `Cadastrada em ${emp.faceEnrolledAt}` : 'Comparação biométrica ativa'}</div>
+                    </div>
+                  </div>
+                  <label class="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10.5px] font-semibold text-slate-200 transition shrink-0 whitespace-nowrap">
+                    <span>📷 Atualizar Foto</span>
+                    <input type="file" accept="image/*" capture="user" onchange="handleFaceIdPhotoUpload(this)" class="hidden" />
+                  </label>
+                </div>
+              `}
+            </div>
+
             <!-- Biometric Scanner Core -->
-            <div class="my-5 sm:my-6 relative flex flex-col items-center justify-center w-full">
+            <div class="my-4 sm:my-5 relative flex flex-col items-center justify-center w-full">
               <div class="relative w-52 h-52 min-[380px]:w-60 min-[380px]:h-60 sm:w-64 sm:h-64 flex items-center justify-center">
                 <!-- Rotating HUD Rings -->
                 <svg id="faceid-ring-outer" class="absolute inset-0 w-full h-full ${uiState.deliveryScanning ? 'face-ring-outer' : ''}" viewBox="0 0 260 260">
@@ -1885,6 +2078,12 @@ function renderDeliveryView() {
                   ${uiState.deliveryFaceMode === 'cam' ? `
                     <video id="faceid-webcam-video" autoplay playsinline muted class="w-full h-full object-cover ${uiState.webcamFacingMode === 'user' ? 'scale-x-[-1]' : ''}"></video>
                     <span id="faceid-cam-badge" class="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-navy-950/80 border border-emerald-400/40 text-[9.5px] font-mono text-emerald-300 whitespace-nowrap z-20">● INICIANDO CÂMERA</span>
+                  ` : (uiState.faceCapturedPhoto || emp.facePhoto) ? `
+                    <div class="w-full h-full relative">
+                      <img src="${uiState.faceCapturedPhoto || emp.facePhoto}" alt="${escapeHtml(emp.name)}" class="w-full h-full object-cover" />
+                      <div class="absolute inset-0 bg-gradient-to-t from-navy-950/70 via-transparent to-cyan-500/10"></div>
+                      <span class="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-navy-950/85 border border-emerald-400/50 text-[9.5px] font-mono text-emerald-300 whitespace-nowrap z-20">${uiState.faceCapturedPhoto ? '📸 PRONTA P/ CADASTRO' : '✓ FACE CADASTRADA'}</span>
+                    </div>
                   ` : `
                     <!-- Stylized Executive Biometric Avatar + 128-point Landmark Mesh -->
                     <div class="w-full h-full bg-gradient-to-b from-navy-800 to-navy-950 flex items-center justify-center relative">
@@ -1981,13 +2180,21 @@ function renderDeliveryView() {
       <!-- Celebration Banner -->
       <div class="rounded-2xl bg-gradient-to-r from-emerald-600 via-emerald-600 to-teal-600 text-white p-5 sm:p-6 shadow-exec flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div class="flex items-start gap-3.5">
-          <div class="w-11 h-11 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-            <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg>
-          </div>
+          ${(completedDelivery.facePhotoSnapshot || (completedEmp && completedEmp.facePhoto)) ? `
+            <div class="relative w-12 h-12 shrink-0">
+              <img src="${completedDelivery.facePhotoSnapshot || completedEmp.facePhoto}" alt="${escapeHtml(completedEmp.name)}" class="w-12 h-12 rounded-xl object-cover border-2 border-white/80 shadow-md" />
+              <span class="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-white text-emerald-700 flex items-center justify-center text-[11px] font-extrabold shadow">✓</span>
+            </div>
+          ` : `
+            <div class="w-11 h-11 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+              <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg>
+            </div>
+          `}
           <div>
             <div class="flex flex-wrap items-center gap-2">
               <h2 class="font-display font-extrabold text-lg">Aceite Face ID Confirmado · Entrega Registrada!</h2>
               <span class="px-2.5 py-0.5 rounded-full bg-white/20 font-mono text-xs font-bold">${completedDelivery.protocol}</span>
+              ${completedDelivery.facePhotoEnrolledNow ? '<span class="px-2.5 py-0.5 rounded-full bg-amber-300 text-navy-950 text-[11px] font-extrabold">📸 Foto cadastrada na ficha (1º Face ID)!</span>' : ''}
             </div>
             <p class="text-xs text-emerald-50 mt-1">
               Dashboard da diretoria atualizado em tempo real · Comprovante disparado automaticamente via <strong>WhatsApp (${completedEmp.whatsapp})</strong> e <strong>E-mail (${completedEmp.email})</strong>.
@@ -2159,9 +2366,13 @@ function renderOfficialTermoHTML(delivery, emp) {
       <!-- Biometric Seal + SHA-256 + QR Code -->
       <div class="mt-5 pt-5 border-t border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div class="flex items-start gap-3">
-          <div class="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
-            <svg class="w-6 h-6 text-emerald-600" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 01-1.043 3.296 3.745 3.745 0 01-3.296 1.043A3.745 3.745 0 0112 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 01-3.296-1.043 3.745 3.745 0 01-1.043-3.296A3.745 3.745 0 013 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 011.043-3.296 3.746 3.746 0 013.296-1.043A3.746 3.746 0 0112 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 013.296 1.043 3.746 3.746 0 011.043 3.296A3.745 3.745 0 0121 12z"/></svg>
-          </div>
+          ${(delivery.facePhotoSnapshot || (emp && emp.facePhoto)) ? `
+            <img src="${delivery.facePhotoSnapshot || emp.facePhoto}" alt="Foto Face ID ${escapeHtml(delivery.employeeNameSnapshot)}" class="w-14 h-14 rounded-xl object-cover border-2 border-emerald-500 shadow-sm shrink-0" />
+          ` : `
+            <div class="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+              <svg class="w-6 h-6 text-emerald-600" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 01-1.043 3.296 3.745 3.745 0 01-3.296 1.043A3.745 3.745 0 0112 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 01-3.296-1.043 3.745 3.745 0 01-1.043-3.296A3.745 3.745 0 013 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 011.043-3.296 3.746 3.746 0 013.296-1.043A3.746 3.746 0 0112 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 013.296 1.043 3.746 3.746 0 011.043 3.296A3.745 3.745 0 0121 12z"/></svg>
+            </div>
+          `}
           <div class="min-w-0">
             <div class="text-xs font-display font-extrabold text-emerald-800">SELO BIOMÉTRICO FACE ID APROVADO · MATCH ${delivery.biometriaScore}%</div>
             <div class="text-[11px] text-slate-600">Liveness Check: <strong class="text-emerald-700">APROVADO</strong> · Assinante: ${escapeHtml(delivery.employeeNameSnapshot)}</div>
@@ -2426,9 +2637,7 @@ function renderEmployeesListView() {
             <div class="bg-white rounded-2xl border border-slate-200/80 shadow-exec p-4 flex flex-col justify-between gap-3">
               <div class="flex items-start justify-between gap-2.5">
                 <button onclick="openEmployeeProfile('${emp.id}')" class="flex items-center gap-3 text-left min-w-0 flex-1">
-                  <div class="w-10 h-10 rounded-xl bg-gradient-to-br ${emp.avatarBg} text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
-                    ${getInitials(emp.name)}
-                  </div>
+                  ${renderEmployeeAvatarHTML(emp, 'w-10 h-10', 'rounded-xl', 'text-xs', true)}
                   <div class="min-w-0">
                     <div class="font-display font-bold text-sm text-navy-900 truncate">${escapeHtml(emp.name)}</div>
                     <div class="text-[11px] font-mono text-slate-500">Mat. ${emp.matricula} · ${escapeHtml(dept.name)}</div>
@@ -2493,9 +2702,7 @@ function renderEmployeesListView() {
                   <tr class="hover:bg-slate-50/80 transition">
                     <td class="py-3.5 px-4">
                       <button onclick="openEmployeeProfile('${emp.id}')" class="flex items-center gap-3 text-left group">
-                        <div class="w-9 h-9 rounded-xl bg-gradient-to-br ${emp.avatarBg} text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
-                          ${getInitials(emp.name)}
-                        </div>
+                        ${renderEmployeeAvatarHTML(emp, 'w-9 h-9', 'rounded-xl', 'text-xs', true)}
                         <div>
                           <div class="font-display font-bold text-navy-900 group-hover:text-emerald-700 transition">${escapeHtml(emp.name)}</div>
                           <div class="text-[11px] font-mono text-slate-500">Mat. ${emp.matricula} · ${escapeHtml(emp.whatsapp)}</div>
@@ -2562,14 +2769,20 @@ function renderEmployeeDetailView(empId) {
       <div class="bg-white rounded-2xl border border-slate-200/80 shadow-exec p-5 sm:p-6">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div class="flex items-start sm:items-center gap-4">
-            <div class="w-16 h-16 rounded-2xl bg-gradient-to-br ${emp.avatarBg} text-white font-display font-extrabold text-xl flex items-center justify-center shrink-0 shadow-sm">
-              ${getInitials(emp.name)}
+            <div class="relative shrink-0 group">
+              ${renderEmployeeAvatarHTML(emp, 'w-16 h-16', 'rounded-2xl', 'text-xl', false)}
+              <label title="Cadastrar ou atualizar foto facial" class="cursor-pointer absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full bg-navy-900 hover:bg-emerald-600 text-white border-2 border-white shadow-md flex items-center justify-center text-xs transition">
+                <span>📷</span>
+                <input type="file" accept="image/*" capture="user" onchange="handleEmployeeProfilePhotoUpload('${emp.id}', this)" class="hidden" />
+              </label>
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">${escapeHtml(emp.name)}</h1>
                 <span class="px-2 py-0.5 rounded-md bg-slate-100 font-mono text-xs text-slate-600 font-semibold">Mat. ${emp.matricula}</span>
-                <span class="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">✓ Face ID Ativo (LGPD)</span>
+                ${emp.facePhoto
+                  ? `<span class="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">📸 Foto Face ID Cadastrada (LGPD)</span>`
+                  : `<span class="px-2.5 py-0.5 rounded-full bg-cyan-50 text-cyan-700 border border-cyan-200 text-[11px] font-semibold">🆕 Foto será salva no 1º Face ID</span>`}
               </div>
               <div class="text-sm font-semibold text-slate-700 mt-1">${escapeHtml(role.name)} <span class="text-slate-400 font-normal">·</span> <span class="text-slate-500 font-normal">${escapeHtml(dept.name)}</span></div>
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-xs text-slate-500 font-mono">
