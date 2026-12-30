@@ -1,0 +1,2084 @@
+// ============================================================================
+// BRIGADA DE INCÊNDIO · EXPRESSO PLANALTO
+// Controlador Interativo Completo — Prontidão, Planta Baixa Interativa,
+// Dimensionamento & Brigadistas c/ Foto, Guia de Treinamentos Mensais e
+// Central de Emergência com Sirene Real de Bombeiro & Alerta Estilo Defesa Civil
+// ============================================================================
+
+let appState = loadBrigadeState();
+
+const uiState = {
+  view: 'dashboard', // 'dashboard' | 'map' | 'team' | 'training' | 'emergency'
+  // Mapa Planta Baixa
+  mapZoom: 1,
+  mapLayers: {
+    extinguishers: true,
+    exits: true,
+    routes: true,
+    critical: true,
+    assembly: true
+  },
+  mapAgentFilter: 'ALL', // 'ALL' | 'PQS' | 'CO2' | 'ESP' | 'H2O'
+  mapSelectedItem: { kind: 'ext', id: 'ext-08' }, // default highlights critical CO2 in Subestação
+  // Equipe & Dimensionamento
+  teamSearch: '',
+  teamSectorFilter: 'ALL',
+  teamShiftFilter: 'ALL',
+  teamOnlyOnSite: false,
+  // Guia Treinamentos Mensais
+  trainingStatusFilter: 'ALL', // 'ALL' | 'SEM_TREINAMENTO' | 'ATRASADO' | 'EM_DIA'
+  trainingSearch: '',
+  // Central de Emergência
+  emergencyMode: 'SIMULADO', // 'REAL' | 'SIMULADO'
+  emergencyType: 'INCENDIO', // 'INCENDIO' | 'ABANDONO' | 'APH' | 'VAZAMENTO'
+  emergencySectorId: 'sec-aba',
+  emergencySound: 'fire', // 'fire' | 'civil_defense'
+  // Emergência Ativa (Overlay Tela Cheia estilo Defesa Civil)
+  activeEmergency: null, // { mode, type, sectorId, startedAt, elapsedSec, soundMuted, checklist: { [sectorId]: bool } }
+  emergencyTimerRef: null,
+  // Hold-to-trigger 2s state
+  holdRaf: null,
+  holdStart: 0
+};
+
+// ============================================================================
+// UTILITÁRIOS
+// ============================================================================
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showToast(title, message, type = 'success') {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const id = 'toast-' + Date.now() + Math.random().toString(16).slice(2);
+  const styles = {
+    success: 'bg-navy-900 border-emerald-500/40 text-white',
+    warning: 'bg-navy-900 border-amber-400/50 text-white',
+    danger: 'bg-red-950 border-fire-500/60 text-white',
+    info: 'bg-navy-900 border-sky-400/40 text-white'
+  };
+  const dots = {
+    success: 'bg-emerald-400',
+    warning: 'bg-amber-400',
+    danger: 'bg-fire-500',
+    info: 'bg-sky-400'
+  };
+  const el = document.createElement('div');
+  el.id = id;
+  el.className = `pointer-events-auto rounded-xl border px-4 py-3 shadow-2xl flex items-start gap-3 animate-view ${styles[type] || styles.info}`;
+  el.innerHTML = `
+    <span class="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ${dots[type] || dots.info}"></span>
+    <div class="min-w-0 flex-1">
+      <div class="text-xs font-display font-bold leading-snug">${escapeHtml(title)}</div>
+      ${message ? `<div class="text-[11px] text-slate-300 mt-0.5 leading-relaxed">${escapeHtml(message)}</div>` : ''}
+    </div>
+    <button onclick="document.getElementById('${id}')?.remove()" class="text-slate-400 hover:text-white p-0.5 shrink-0">✕</button>
+  `;
+  container.appendChild(el);
+  setTimeout(() => {
+    const node = document.getElementById(id);
+    if (node) {
+      node.style.opacity = '0';
+      node.style.transition = 'opacity 0.25s ease';
+      setTimeout(() => node.remove(), 260);
+    }
+  }, 4200);
+}
+
+function testQuickSirenToast() {
+  if (SirenEngine.playing()) {
+    SirenEngine.stop();
+    showToast('Sirene Silenciada', 'Áudio de teste interrompido.', 'info');
+  } else {
+    SirenEngine.testShort(uiState.emergencySound || 'fire', 2800);
+    showToast('🔊 Teste de Sirene de Bombeiro (3s)', 'Áudio sintetizado via Web Audio API — funciona até offline.', 'danger');
+  }
+}
+
+function getTrainingBadgeHTML(m) {
+  if (m.trainingStatus === 'SEM_TREINAMENTO') {
+    return `<span class="blink-red-white inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border whitespace-nowrap">🚨 0h · Nunca Treinou</span>`;
+  }
+  if (m.trainingStatus === 'ATRASADO') {
+    return `<span class="blink-red-white inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border whitespace-nowrap">⚠ Atrasado (${m.daysSinceLastTraining}d)</span>`;
+  }
+  return `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">✓ Em Dia (${m.daysSinceLastTraining}d)</span>`;
+}
+
+function getExtHealthBadgeHTML(health) {
+  if (health.status === 'CRITICO') {
+    return `<span class="blink-red-white inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border whitespace-nowrap">🚨 ${escapeHtml(health.label)}</span>`;
+  }
+  if (health.status === 'ALERTA_30D') {
+    return `<span class="blink-red-white inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border whitespace-nowrap">⚠ ${escapeHtml(health.label)}</span>`;
+  }
+  return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">✓ ${escapeHtml(health.label)}</span>`;
+}
+
+// ============================================================================
+// NAVEGAÇÃO (SIDEBAR DESKTOP + BOTTOM NAV MOBILE)
+// ============================================================================
+function navigate(view, opts = {}) {
+  uiState.view = view;
+  if (opts.trainingStatusFilter !== undefined) uiState.trainingStatusFilter = opts.trainingStatusFilter;
+  if (opts.teamSectorFilter !== undefined) uiState.teamSectorFilter = opts.teamSectorFilter;
+  if (opts.mapSelectedItem !== undefined) uiState.mapSelectedItem = opts.mapSelectedItem;
+  renderAll();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function toggleSidebarPin() {
+  const sb = document.getElementById('app-sidebar');
+  const btn = document.getElementById('sidebar-pin-btn');
+  if (!sb) return;
+  const pinned = sb.classList.toggle('sidebar-pinned');
+  document.body.classList.toggle('sidebar-is-pinned', pinned);
+  if (btn) {
+    btn.classList.toggle('bg-fire-600/30', pinned);
+    btn.classList.toggle('text-red-200', pinned);
+    btn.title = pinned ? 'Soltar menu (voltar ao modo retrátil ao passar o mouse)' : 'Fixar menu aberto';
+  }
+  showToast(pinned ? 'Menu Lateral Fixado' : 'Menu Lateral Retrátil Ativo', pinned ? 'O menu permanecerá aberto.' : 'Passe o mouse na barra esquerda para abrir e retire para recolher.', 'info');
+}
+
+function handleResetDemo() {
+  stopActiveEmergency(false);
+  appState = resetBrigadeDemo();
+  uiState.teamSearch = '';
+  uiState.teamSectorFilter = 'ALL';
+  uiState.teamShiftFilter = 'ALL';
+  uiState.teamOnlyOnSite = false;
+  uiState.trainingStatusFilter = 'ALL';
+  uiState.trainingSearch = '';
+  uiState.mapAgentFilter = 'ALL';
+  uiState.mapZoom = 1;
+  uiState.view = 'dashboard';
+  renderAll();
+  showToast('Dados Demo Restaurados', '14 brigadistas, 12 extintores e histórico de treinamentos reiniciados para hoje (D0).', 'info');
+}
+
+function renderNavigation() {
+  const a = computeBrigadeAnalytics(appState);
+  const trainingAlerts = a.semTreino.length + a.atrasados.length;
+  const extAlerts = a.extCriticos.length + a.extAlerta30.length;
+
+  const navItems = [
+    {
+      id: 'dashboard',
+      label: 'Painel de Prontidão',
+      mobileLabel: 'Início',
+      sub: 'Indicadores & NBR 14276',
+      badge: `${a.readinessIndex}%`,
+      badgeClass: a.readinessIndex >= 80 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' : 'bg-amber-500/20 text-amber-300 border-amber-400/30',
+      icon: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z"/></svg>`
+    },
+    {
+      id: 'map',
+      label: 'Planta Baixa & Rotas',
+      mobileLabel: 'Planta',
+      sub: '12 Extintores · Saídas',
+      badge: extAlerts > 0 ? `${extAlerts} ≤30d` : '12 OK',
+      badgeClass: extAlerts > 0 ? 'bg-fire-600/30 text-red-200 border-fire-500/40' : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30',
+      icon: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 6.75V15m6-6v8.25m.503 3.498l4.875-2.437c.381-.19.622-.58.622-1.006V4.82c0-.836-.88-1.38-1.628-1.006l-3.869 1.934c-.317.159-.69.159-1.006 0L9.503 3.252a1.125 1.125 0 00-1.006 0L3.622 5.689C3.24 5.88 3 6.27 3 6.695V19.18c0 .836.88 1.38 1.628 1.006l3.869-1.934c.317-.159.69-.159 1.006 0l4.994 2.497c.317.158.69.158 1.006 0z"/></svg>`
+    },
+    {
+      id: 'team',
+      label: 'Brigadistas & NBR',
+      mobileLabel: 'Brigada',
+      sub: 'Fotos · Setor · Turno',
+      badge: `${a.aptos.length}/${a.totalNbrRequired}`,
+      badgeClass: a.aptos.length >= a.totalNbrRequired ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' : 'bg-amber-500/20 text-amber-300 border-amber-400/30',
+      icon: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"/></svg>`
+    },
+    {
+      id: 'training',
+      label: 'Treinamentos Mensais',
+      mobileLabel: 'Treinos',
+      sub: 'Horas · Atrasos · 0h',
+      badge: trainingAlerts > 0 ? `${trainingAlerts} pend.` : 'Em dia',
+      badgeClass: trainingAlerts > 0 ? 'bg-fire-600/30 text-red-200 border-fire-500/40' : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30',
+      icon: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4.26 10.147a60.436 60.436 0 00-.491 6.347A48.627 48.627 0 0112 20.904a48.627 48.627 0 018.232-4.41 60.46 60.46 0 00-.491-6.347m-15.482 0a50.57 50.57 0 00-2.658-.813A59.905 59.905 0 0112 3.493a59.902 59.902 0 0110.399 5.84c-.896.248-1.783.52-2.658.814m-15.482 0A50.697 50.697 0 0112 13.489a50.702 50.702 0 017.74-3.342"/></svg>`
+    },
+    {
+      id: 'emergency',
+      label: 'Alerta & Sirene',
+      mobileLabel: 'ALERTA',
+      sub: 'Defesa Civil · Chamada PE',
+      badge: '193',
+      badgeClass: 'bg-fire-600 text-white border-fire-500',
+      icon: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0"/></svg>`
+    }
+  ];
+
+  // Desktop Sidebar
+  const sb = document.getElementById('sidebar-nav');
+  if (sb) {
+    sb.innerHTML = navItems.map(it => {
+      const active = uiState.view === it.id;
+      const hasAlertDot = (it.id === 'map' && extAlerts > 0) || (it.id === 'training' && trainingAlerts > 0);
+      return `
+        <button onclick="navigate('${it.id}')" title="${it.label} — ${it.sub}"
+          class="sb-item w-full group flex items-center gap-2.5 px-2.5 py-2.5 rounded-xl text-left transition relative ${
+            active
+              ? 'bg-white/[0.12] text-white border border-white/15 shadow-sm'
+              : 'text-slate-300 hover:text-white hover:bg-white/[0.06] border border-transparent'
+          }">
+          ${active ? '<span class="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full bg-fire-500"></span>' : ''}
+          <span class="relative ${active ? (it.id === 'emergency' ? 'text-fire-500' : 'text-red-400') : 'text-slate-400 group-hover:text-slate-200'} shrink-0">
+            ${it.icon}
+            ${hasAlertDot ? '<span class="sb-dot-rail hidden absolute -top-1 -right-1 w-2 h-2 rounded-full bg-fire-500 ring-2 ring-navy-900"></span>' : ''}
+          </span>
+          <div class="sb-expand min-w-0 flex-1">
+            <div class="text-[12.5px] font-semibold leading-tight">${it.label}</div>
+            <div class="text-[10.5px] text-slate-400 leading-tight mt-0.5">${it.sub}</div>
+          </div>
+          <span class="sb-expand sb-badge px-1.5 py-0.5 rounded-md text-[10px] font-mono border shrink-0 whitespace-nowrap ${it.badgeClass}">${it.badge}</span>
+        </button>
+      `;
+    }).join('');
+  }
+
+  // Mobile Bottom Nav (5 thumb-friendly items with center raised ALERTA)
+  const mobileOrder = [navItems[0], navItems[1], navItems[4], navItems[2], navItems[3]];
+  const mb = document.getElementById('mobile-bottom-nav');
+  if (mb) {
+    mb.innerHTML = `
+      <div class="grid grid-cols-5 items-center gap-1 max-w-md mx-auto">
+        ${mobileOrder.map(it => {
+          const active = uiState.view === it.id;
+          if (it.id === 'emergency') {
+            return `
+              <button onclick="navigate('emergency')" class="flex flex-col items-center justify-center py-1 min-h-[50px]">
+                <span class="w-11 h-11 -mt-5 rounded-2xl bg-gradient-to-br from-fire-500 to-fire-700 text-white shadow-fireGlow border-2 border-white flex items-center justify-center text-base font-bold ${active ? 'ring-4 ring-red-200' : ''}">🚨</span>
+                <span class="text-[10px] font-display font-extrabold mt-0.5 text-fire-600 leading-none">ALERTA</span>
+              </button>
+            `;
+          }
+          return `
+            <button onclick="navigate('${it.id}')" class="flex flex-col items-center justify-center py-1.5 rounded-xl min-h-[50px] transition ${
+              active ? 'text-navy-800 bg-blue-50/90 font-bold' : 'text-slate-500 hover:text-navy-900'
+            }">
+              <span class="${active ? 'text-navy-800' : 'text-slate-400'}">${it.icon}</span>
+              <span class="text-[10px] mt-0.5 leading-none">${it.mobileLabel}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  const bcMap = {
+    dashboard: 'Painel de Prontidão · Brigada de Incêndio',
+    map: 'Planta Baixa Interativa · Extintores, Saídas & Rotas de Fuga',
+    team: 'Equipe de Brigadistas · Fotos & Dimensionamento NBR 14276',
+    training: 'Guia de Treinamentos Mensais · Carga Horária, Atrasos & 0h',
+    emergency: 'Central de Emergência · Sirene Bombeiro & Alerta Estilo Defesa Civil'
+  };
+  const bc = document.getElementById('topbar-breadcrumb');
+  if (bc) bc.textContent = bcMap[uiState.view] || 'Brigada de Incêndio';
+
+  const dateEl = document.getElementById('topbar-date-label');
+  if (dateEl) {
+    const now = new Date();
+    dateEl.textContent = `${formatDateBR(getTodayISO())} · ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  }
+}
+
+function renderMain() {
+  const main = document.getElementById('app-main');
+  if (!main) return;
+  if (uiState.view === 'dashboard') main.innerHTML = renderDashboardView();
+  else if (uiState.view === 'map') main.innerHTML = renderMapView();
+  else if (uiState.view === 'team') main.innerHTML = renderTeamView();
+  else if (uiState.view === 'training') main.innerHTML = renderTrainingView();
+  else if (uiState.view === 'emergency') main.innerHTML = renderEmergencyView();
+}
+
+function renderAll() {
+  renderNavigation();
+  renderMain();
+}
+
+// ============================================================================
+// VIEW 1: PAINEL DE PRONTIDÃO (DASHBOARD EXECUTIVO & OPERACIONAL)
+// ============================================================================
+function renderDashboardView() {
+  const a = computeBrigadeAnalytics(appState);
+
+  const kpis = [
+    {
+      label: 'Índice de Prontidão',
+      value: `${a.readinessIndex}%`,
+      sub: 'Cobertura NBR (40%) + Treinos (35%) + Extintores (25%)',
+      pill: a.readinessIndex >= 80 ? 'Operacional' : 'Ação Prioritária',
+      pillClass: a.readinessIndex >= 80 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200',
+      bar: 'from-navy-800 to-blue-500',
+      icon: '🛡️'
+    },
+    {
+      label: 'Dimensionamento NBR 14276',
+      value: `${a.aptos.length} / ${a.totalNbrRequired}`,
+      sub: `${a.onSiteAptos.length} brigadistas aptos na garagem agora`,
+      pill: a.aptos.length >= a.totalNbrRequired ? 'Meta OK' : `Déficit ${a.totalNbrRequired - a.aptos.length}`,
+      pillClass: a.aptos.length >= a.totalNbrRequired ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-fire-50 text-fire-700 border-red-200',
+      bar: 'from-blue-600 to-cyan-500',
+      icon: '👥'
+    },
+    {
+      label: 'Nunca Treinaram (0h)',
+      value: `${a.semTreino.length}`,
+      sub: 'Bloqueados na cobertura NBR até formação inicial',
+      pill: a.semTreino.length > 0 ? 'Crítico · 0h' : 'Zero pendências',
+      pillClass: a.semTreino.length > 0 ? 'blink-red-white' : 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      bar: 'from-fire-600 to-red-500',
+      icon: '🚨',
+      onClick: `navigate('training', { trainingStatusFilter: 'SEM_TREINAMENTO' })`
+    },
+    {
+      label: 'Treino Mensal Atrasado',
+      value: `${a.atrasados.length}`,
+      sub: `${a.emDia.length} em dia (≤30d) · ${a.atrasados.length} há mais de 30 dias`,
+      pill: a.atrasados.length > 0 ? '> 30 dias' : '100% em dia',
+      pillClass: a.atrasados.length > 0 ? 'blink-red-white' : 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      bar: 'from-amber-500 to-orange-500',
+      icon: '⏰',
+      onClick: `navigate('training', { trainingStatusFilter: 'ATRASADO' })`
+    },
+    {
+      label: 'Carga Horária Acumulada',
+      value: `${a.totalHoursAll}h`,
+      sub: `Média individual de ${a.avgHours}h · Meta anual 24h/brigadista`,
+      pill: '2h/mês NBR',
+      pillClass: 'bg-blue-50 text-navy-800 border-blue-200',
+      bar: 'from-emerald-600 to-teal-500',
+      icon: '⏱️',
+      onClick: `navigate('training', { trainingStatusFilter: 'ALL' })`
+    },
+    {
+      label: 'Extintores na Planta',
+      value: `${a.extOk.length} / ${a.extEvaluated.length}`,
+      sub: `${a.extCriticos.length} crítico(s) · ${a.extAlerta30.length} vencendo em ≤30d`,
+      pill: (a.extCriticos.length + a.extAlerta30.length) > 0 ? `${a.extCriticos.length + a.extAlerta30.length} alertas` : '100% OK',
+      pillClass: (a.extCriticos.length + a.extAlerta30.length) > 0 ? 'blink-red-white' : 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      bar: 'from-fire-600 to-orange-500',
+      icon: '🧯',
+      onClick: `navigate('map')`
+    }
+  ];
+
+  const urgentPeople = [...a.semTreino, ...a.atrasados];
+  const urgentExts = [...a.extCriticos, ...a.extAlerta30];
+
+  return `
+    <div class="animate-view space-y-5 sm:space-y-6">
+      <!-- Executive Emergency Hero Banner -->
+      <div class="rounded-2xl sidebar-brigada text-white p-4 sm:p-6 lg:p-7 relative overflow-hidden shadow-card border border-white/10">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-5 relative">
+          <div class="min-w-0">
+            <div class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-2.5 py-1 rounded-lg sm:rounded-full bg-white/10 border border-white/15 text-[10px] sm:text-[11px] font-mono text-red-200 mb-2.5">
+              <span class="w-1.5 h-1.5 rounded-full bg-fire-500 shrink-0"></span>
+              <span>BRIGADA DE INCÊNDIO</span>
+              <span class="opacity-60">·</span>
+              <span class="whitespace-nowrap">EXPRESSO PLANALTO</span>
+              <span class="hidden sm:inline opacity-60">·</span>
+              <span class="whitespace-nowrap">NBR 14276</span>
+            </div>
+            <h1 class="font-display font-extrabold text-xl sm:text-2xl lg:text-[26px] tracking-tight leading-tight text-balance">
+              Prontidão de Emergência, Planta Baixa & Treinamentos
+            </h1>
+            <p class="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
+              Localização visível de todos os extintores e rotas de fuga, acionamento rápido de <strong class="text-white">Sirene de Bombeiro</strong>, dimensionamento NBR e controle mensal de horas por brigadista.
+            </p>
+          </div>
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+            <button onclick="navigate('emergency')" class="w-full sm:w-auto justify-center min-h-[46px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-fire-600 hover:bg-fire-500 text-white font-display font-extrabold text-xs uppercase tracking-wide flex items-center gap-2 shadow-fireGlow transition whitespace-nowrap">
+              <span>🚨</span>
+              <span>Acionar Emergência / Sirene</span>
+            </button>
+            <button onclick="navigate('map')" class="w-full sm:w-auto justify-center min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold text-xs flex items-center gap-2 transition whitespace-nowrap">
+              <span>🗺️</span>
+              <span>Ver Planta Baixa</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6 Balanced KPI Cards (1 -> 2 -> 3 grid) -->
+      <section class="grid grid-cols-1 min-[440px]:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
+        ${kpis.map(k => `
+          <div ${k.onClick ? `onclick="${k.onClick}"` : ''} class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-card hover:shadow-cardHover transition relative overflow-hidden ${k.onClick ? 'cursor-pointer hover:-translate-y-0.5' : ''}">
+            <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${k.bar}"></div>
+            <div class="flex items-start justify-between gap-2">
+              <div class="w-9 h-9 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center text-lg shrink-0">${k.icon}</div>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap shrink-0 ${k.pillClass}">${k.pill}</span>
+            </div>
+            <div class="mt-3">
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">${k.label}</div>
+              <div class="font-display font-extrabold text-2xl text-navy-900 mt-1 tabular-nums">${k.value}</div>
+              <div class="text-[11.5px] text-slate-500 mt-1 leading-snug">${k.sub}</div>
+            </div>
+          </div>
+        `).join('')}
+      </section>
+
+      <!-- Row 1: Cobertura NBR por Setor (6 cols) + Atenção Imediata Treinos & Extintores (6 cols) -->
+      <section class="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6">
+        <!-- Dimensionamento por Setor -->
+        <div class="xl:col-span-6 min-w-0 bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 sm:p-6">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div class="min-w-0">
+              <h2 class="font-display font-bold text-base text-navy-900">Dimensionamento por Setor (NBR 14276)</h2>
+              <p class="text-xs text-slate-500 mt-0.5">Brigadistas aptos (&gt;0h) × mínimo exigido por risco do setor.</p>
+            </div>
+            <button onclick="navigate('team')" class="text-xs font-semibold text-navy-800 hover:underline whitespace-nowrap shrink-0">Ver equipe →</button>
+          </div>
+
+          <div class="space-y-4">
+            ${a.sectorStats.map(s => {
+              const ok = s.deficit === 0;
+              return `
+                <div class="p-3 rounded-xl border ${ok ? 'bg-slate-50/70 border-slate-200/70' : 'bg-fire-50/60 border-red-200'}">
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs mb-1.5">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${s.color}"></span>
+                      <span class="font-bold text-navy-900 truncate">${escapeHtml(s.name)}</span>
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-white border border-slate-200 text-slate-600 shrink-0">Risco ${s.riskLevel}</span>
+                    </div>
+                    <div class="font-mono font-bold whitespace-nowrap ${ok ? 'text-emerald-700' : 'text-fire-700'}">
+                      ${s.aptosCount} / ${s.nbrRequired} aptos
+                    </div>
+                  </div>
+                  <div class="h-2.5 bg-white rounded-full overflow-hidden border border-slate-200/80">
+                    <div class="h-full rounded-full transition-all duration-500 ${ok ? 'bg-emerald-500' : 'bg-fire-600'}" style="width:${Math.max(8, s.coveragePct)}%"></div>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-1 mt-1.5 text-[11px] text-slate-500">
+                    <span>População fixa: ${s.populationPerShift}/turno</span>
+                    ${s.zeroHoursCount > 0
+                      ? `<span class="text-fire-700 font-semibold">⚠ ${s.zeroHoursCount} novo(s) com 0h bloqueado(s)</span>`
+                      : (ok ? '<span class="text-emerald-700 font-semibold">✓ Cobertura NBR atendida</span>' : `<span class="text-fire-700 font-semibold">Falta ${s.deficit} brigadista(s)</span>`)
+                    }
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <!-- Atenção Imediata (Treinamentos 0h/Atrasados + Extintores <=30d) -->
+        <div class="xl:col-span-6 min-w-0 bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 sm:p-6 flex flex-col gap-5">
+          <div>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="font-display font-bold text-base text-navy-900">Prioridade: Treinamentos Pendentes (${urgentPeople.length})</h2>
+              <button onclick="navigate('training')" class="text-xs font-semibold text-fire-700 hover:underline whitespace-nowrap shrink-0">Abrir guia completa →</button>
+            </div>
+            <div class="space-y-2.5 max-h-[250px] overflow-y-auto pr-0.5">
+              ${urgentPeople.length === 0 ? `
+                <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold text-center">✓ Todos os brigadistas estão com treinamento em dia!</div>
+              ` : urgentPeople.map(m => `
+                <div class="p-3 rounded-xl border border-red-200/80 bg-fire-50/40 flex flex-wrap items-center justify-between gap-2.5">
+                  <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                    <img src="${m.photo}" alt="${escapeHtml(m.name)}" class="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"/>
+                    <div class="min-w-0">
+                      <div class="font-bold text-xs text-navy-900 truncate">${escapeHtml(m.name)}</div>
+                      <div class="text-[11px] text-slate-500 truncate">${escapeHtml(m.departmentName)} · ${m.totalHours}h acumuladas</div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
+                    ${getTrainingBadgeHTML(m)}
+                    <button onclick="openLogTrainingModal('${m.id}')" class="px-2.5 py-1.5 rounded-lg bg-navy-900 hover:bg-emerald-600 text-white text-[11px] font-semibold transition whitespace-nowrap">
+                      + Treinar
+                    </button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="pt-4 border-t border-slate-100">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="font-display font-bold text-sm text-navy-900">Extintores Críticos ou ≤30 Dias (${urgentExts.length})</h2>
+              <button onclick="navigate('map')" class="text-xs font-semibold text-navy-800 hover:underline whitespace-nowrap shrink-0">Ver na planta →</button>
+            </div>
+            <div class="space-y-2">
+              ${urgentExts.length === 0 ? `
+                <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 text-center">✓ Todos os 12 extintores operacionais e em dia.</div>
+              ` : urgentExts.map(ext => `
+                <div class="p-2.5 rounded-xl border border-red-200 bg-white flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div class="min-w-0">
+                    <span class="font-mono font-bold text-fire-700">${ext.code}</span>
+                    <span class="font-semibold text-navy-900 ml-1">${escapeHtml(AGENT_TYPES[ext.agent].label)}</span>
+                    <div class="text-[11px] text-slate-500 truncate">${escapeHtml(ext.locationDesc)}</div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    ${getExtHealthBadgeHTML(ext.health)}
+                    <button onclick="navigate('map', { mapSelectedItem: { kind: 'ext', id: '${ext.id}' } })" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-navy-900 hover:text-white font-semibold text-[11px] transition">Mapa →</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Row 2: Histórico de Simulados & Tempo de Evacuação -->
+      <section class="bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 sm:p-6">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div>
+            <h2 class="font-display font-bold text-base text-navy-900">Histórico de Simulados & Ocorrências (Tempo de Evacuação)</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Meta de abandono seguro até o Ponto de Encontro: abaixo de 03:00 min.</p>
+          </div>
+          <button onclick="navigate('emergency')" class="px-3 py-1.5 rounded-xl bg-navy-900 hover:bg-fire-600 text-white text-xs font-semibold transition whitespace-nowrap">
+            🧪 Iniciar Novo Simulado
+          </button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          ${appState.drills.slice(0, 3).map(d => {
+            const sec = getSectorById(d.sectorId);
+            const fast = d.durationSec <= 180;
+            return `
+              <div class="rounded-xl p-4 border ${d.type === 'Emergência Real' ? 'bg-fire-50/70 border-red-300' : 'bg-slate-50/70 border-slate-200'}">
+                <div class="flex items-center justify-between gap-2 mb-1.5">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${d.type === 'Emergência Real' ? 'bg-fire-600 text-white' : 'bg-navy-900 text-white'}">${escapeHtml(d.type)}</span>
+                  <span class="font-mono text-[11px] text-slate-500">${formatDateBR(d.date)}</span>
+                </div>
+                <div class="font-display font-bold text-sm text-navy-900">${escapeHtml(d.incident)}</div>
+                <div class="text-[11px] text-slate-500">${escapeHtml(sec.shortName)} · ${d.participants} pessoas evacuadas</div>
+                <div class="mt-3 pt-2.5 border-t border-slate-200/80 flex items-center justify-between">
+                  <span class="text-[11px] text-slate-500">Tempo evacuação:</span>
+                  <span class="font-mono font-extrabold text-sm ${fast ? 'text-emerald-700' : 'text-amber-700'}">${formatDurationMMSS(d.durationSec)}</span>
+                </div>
+                ${d.notes ? `<div class="text-[11px] text-slate-600 mt-1.5 leading-snug">${escapeHtml(d.notes)}</div>` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+// ============================================================================
+// VIEW 2: PLANTA BAIXA INTERATIVA (EXTINTORES, SAÍDAS, ROTAS & UPLOAD REAL)
+// ============================================================================
+function toggleMapLayer(key) {
+  uiState.mapLayers[key] = !uiState.mapLayers[key];
+  renderMain();
+}
+
+function setMapAgentFilter(agent) {
+  uiState.mapAgentFilter = agent;
+  renderMain();
+}
+
+function setMapZoom(delta) {
+  if (delta === 0) uiState.mapZoom = 1;
+  else uiState.mapZoom = Math.max(0.85, Math.min(1.85, Number((uiState.mapZoom + delta).toFixed(2))));
+  renderMain();
+}
+
+function selectMapItem(kind, id) {
+  uiState.mapSelectedItem = { kind, id };
+  renderMain();
+}
+
+function handleFloorplanUpload(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    appState.customFloorplanDataUrl = ev.target.result;
+    saveBrigadeState(appState);
+    renderMain();
+    showToast('Planta Real Carregada!', 'Os pinos de extintores, saídas e rotas continuam ativos sobre sua imagem.', 'success');
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearCustomFloorplan() {
+  appState.customFloorplanDataUrl = null;
+  saveBrigadeState(appState);
+  renderMain();
+  showToast('Planta Modelo Restaurada', 'Voltando para a planta baixa vetorial da garagem Expresso Planalto.', 'info');
+}
+
+function markExtinguisherInspected(extId) {
+  const ext = appState.extinguishers.find(e => e.id === extId);
+  if (!ext) return;
+  ext.lastInspection = getTodayISO();
+  ext.pressureOk = true;
+  ext.sealOk = true;
+  if (diffDaysFromToday(ext.rechargeDue) <= 30) {
+    ext.rechargeDue = addDaysISO(365);
+  }
+  saveBrigadeState(appState);
+  renderAll();
+  showToast(`${ext.code} Regularizado!`, 'Vistoria registrada e recarga atualizada por +365 dias.', 'success');
+}
+
+function renderMapView() {
+  const a = computeBrigadeAnalytics(appState);
+  const visibleExts = a.extEvaluated.filter(e => uiState.mapAgentFilter === 'ALL' || e.agent === uiState.mapAgentFilter);
+
+  // Resolve selected detail card
+  let detailHTML = '';
+  const sel = uiState.mapSelectedItem || { kind: 'ext', id: 'ext-08' };
+  if (sel.kind === 'ext') {
+    const ext = a.extEvaluated.find(e => e.id === sel.id) || a.extEvaluated[0];
+    const ag = AGENT_TYPES[ext.agent];
+    const sec = getSectorById(ext.sectorId);
+    detailHTML = `
+      <div class="space-y-4">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="px-2 py-0.5 rounded-md font-mono font-extrabold text-xs text-white" style="background:${ag.badgeBg}">${ext.code} · ${ag.code}</span>
+              ${getExtHealthBadgeHTML(ext.health)}
+            </div>
+            <h3 class="font-display font-extrabold text-base text-navy-900 mt-1.5 leading-snug">${escapeHtml(ag.label)} (${escapeHtml(ext.capacity)})</h3>
+            <div class="text-xs text-slate-600 mt-0.5">${escapeHtml(ext.locationDesc)}</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">Setor: ${escapeHtml(sec.name)}</div>
+          </div>
+        </div>
+
+        <!-- Fire Classes -->
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+          <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">Classes de Incêndio Atendidas</div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${ag.classes.map(c => `<span class="w-7 h-7 rounded-lg bg-navy-900 text-white font-mono font-extrabold text-xs flex items-center justify-center">${c}</span>`).join('')}
+            <span class="text-xs font-medium text-slate-700 ml-1">${escapeHtml(ag.classesDesc)}</span>
+          </div>
+          <div class="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1.5">
+            ⚠ ${escapeHtml(ag.warning)}
+          </div>
+        </div>
+
+        <!-- Dates & Inspection -->
+        <div class="grid grid-cols-2 gap-2.5 text-xs">
+          <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+            <div class="text-[10px] uppercase font-bold text-slate-400">Recarga Anual</div>
+            <div class="font-mono font-bold mt-0.5 ${diffDaysFromToday(ext.rechargeDue) <= 30 ? 'text-fire-700' : 'text-navy-900'}">${formatDateBR(ext.rechargeDue)}</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+            <div class="text-[10px] uppercase font-bold text-slate-400">Teste Hidrostático</div>
+            <div class="font-mono font-bold text-navy-900 mt-0.5">${formatDateBR(ext.hydrostaticDue)}</div>
+          </div>
+        </div>
+
+        <!-- Como usar em 3 passos -->
+        <div class="p-3.5 rounded-xl bg-fire-50/70 border border-red-200/80 space-y-2">
+          <div class="text-[11px] font-display font-extrabold uppercase text-fire-700">🔥 Como Usar em 3 Passos (Emergência)</div>
+          <ol class="space-y-1.5 text-xs text-slate-800">
+            ${ag.howToUse.map((step, i) => `<li class="flex items-start gap-2"><span class="w-5 h-5 rounded-full bg-fire-600 text-white font-mono font-bold text-[10.5px] flex items-center justify-center shrink-0">${i + 1}</span><span>${escapeHtml(step)}</span></li>`).join('')}
+          </ol>
+        </div>
+
+        <button onclick="markExtinguisherInspected('${ext.id}')" class="w-full min-h-[42px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-display font-bold text-xs transition">
+          ✓ Registrar Vistoria / Recarga OK Hoje
+        </button>
+      </div>
+    `;
+  } else if (sel.kind === 'exit') {
+    const ex = FLOORPLAN_EXITS.find(x => x.id === sel.id) || FLOORPLAN_EXITS[0];
+    detailHTML = `
+      <div class="space-y-3">
+        <span class="px-2.5 py-1 rounded-md bg-emerald-600 text-white font-mono font-bold text-xs">🚪 SAÍDA DE EMERGÊNCIA · ${ex.code}</span>
+        <h3 class="font-display font-extrabold text-base text-navy-900">${escapeHtml(ex.name)}</h3>
+        <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(ex.desc)}</p>
+        <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+          ✓ Porta com abertura no sentido da fuga, iluminação de emergência autônoma e rota sinalizada até o <strong>Ponto de Encontro (PE)</strong>.
+        </div>
+      </div>
+    `;
+  } else if (sel.kind === 'critical') {
+    const cr = FLOORPLAN_CRITICAL.find(x => x.id === sel.id) || FLOORPLAN_CRITICAL[0];
+    detailHTML = `
+      <div class="space-y-3">
+        <span class="px-2.5 py-1 rounded-md bg-amber-500 text-white font-mono font-bold text-xs">${cr.type === 'HIDRANTE' ? '💧 HIDRANTE / BOTOEIRA' : '⚡ CORTE DE EMERGÊNCIA'} · ${cr.code}</span>
+        <h3 class="font-display font-extrabold text-base text-navy-900">${escapeHtml(cr.name)}</h3>
+        <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(cr.desc)}</p>
+      </div>
+    `;
+  } else {
+    detailHTML = `
+      <div class="space-y-3">
+        <span class="px-2.5 py-1 rounded-md bg-emerald-700 text-white font-mono font-bold text-xs">🏁 PONTO DE ENCONTRO (PE)</span>
+        <h3 class="font-display font-extrabold text-base text-navy-900">${escapeHtml(ASSEMBLY_POINT.name)}</h3>
+        <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(ASSEMBLY_POINT.desc)}</p>
+        <button onclick="navigate('emergency')" class="w-full min-h-[42px] px-4 py-2 rounded-xl bg-navy-900 hover:bg-fire-600 text-white font-bold text-xs transition">
+          Abrir Checklist de Chamada no PE →
+        </button>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="animate-view space-y-5">
+      <!-- Header + Upload Real Floorplan -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">Planta Baixa Interativa · Extintores & Rotas de Fuga</h1>
+          <p class="text-xs text-slate-500 mt-1">Modelo ilustrativo da garagem pronto para receber sua planta real. Toque em qualquer extintor, saída ou ponto crítico.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <label class="min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-navy-900 hover:bg-navy-800 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap">
+            <span>📤 Carregar Planta Real</span>
+            <input type="file" accept="image/*" onchange="handleFloorplanUpload(this)" class="hidden"/>
+          </label>
+          ${appState.customFloorplanDataUrl ? `
+            <button onclick="clearCustomFloorplan()" class="min-h-[42px] sm:min-h-0 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition">
+              Voltar p/ Modelo
+            </button>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- Layer Toggles & Agent Filter Bar -->
+      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-card p-3.5 sm:p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${[
+              { k: 'extinguishers', label: '🧯 Extintores (12)', onClass: 'bg-fire-600 text-white border-fire-600' },
+              { k: 'exits', label: '🚪 Saídas (4)', onClass: 'bg-emerald-600 text-white border-emerald-600' },
+              { k: 'routes', label: '➡ Rotas de Fuga', onClass: 'bg-emerald-700 text-white border-emerald-700' },
+              { k: 'critical', label: '💧 Hidrantes/Cortes', onClass: 'bg-amber-500 text-white border-amber-500' },
+              { k: 'assembly', label: '🏁 Ponto Encontro', onClass: 'bg-navy-900 text-white border-navy-900' }
+            ].map(l => `
+              <button onclick="toggleMapLayer('${l.k}')" class="px-2.5 py-1.5 rounded-full text-[11px] font-bold border transition whitespace-nowrap ${
+                uiState.mapLayers[l.k] ? l.onClass : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+              }">${l.label}</button>
+            `).join('')}
+          </div>
+          <!-- Zoom Controls -->
+          <div class="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
+            <button onclick="setMapZoom(-0.2)" class="w-8 h-8 rounded-lg bg-white hover:bg-slate-50 font-mono font-bold text-sm text-navy-900 shadow-sm">−</button>
+            <button onclick="setMapZoom(0)" class="px-2 h-8 rounded-lg text-[11px] font-mono font-bold text-slate-700">${Math.round(uiState.mapZoom * 100)}%</button>
+            <button onclick="setMapZoom(0.2)" class="w-8 h-8 rounded-lg bg-white hover:bg-slate-50 font-mono font-bold text-sm text-navy-900 shadow-sm">+</button>
+          </div>
+        </div>
+
+        <!-- Extinguisher Agent Filter -->
+        <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-[11px]">
+          <span class="font-bold text-slate-400 uppercase mr-1">Filtrar Agente:</span>
+          ${[
+            { k: 'ALL', lbl: 'Todos (12)' },
+            { k: 'PQS', lbl: 'PQS ABC (4)' },
+            { k: 'CO2', lbl: 'CO₂ Elétrica/TI (3)' },
+            { k: 'ESP', lbl: 'Espuma Diesel (3)' },
+            { k: 'H2O', lbl: 'Água Classe A (2)' }
+          ].map(f => `
+            <button onclick="setMapAgentFilter('${f.k}')" class="px-2.5 py-1 rounded-lg font-semibold border transition whitespace-nowrap ${
+              uiState.mapAgentFilter === f.k ? 'bg-navy-900 text-white border-navy-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }">${f.lbl}</button>
+          `).join('')}
+        </div>
+      </div>
+
+      <!-- Map Canvas (8 cols) + Selected Pin Detail Card (4 cols) -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div class="xl:col-span-8 min-w-0 bg-white rounded-2xl border border-slate-200/80 shadow-card p-3 sm:p-4 overflow-hidden">
+          <div class="overflow-auto rounded-xl border border-slate-200 bg-slate-100 max-h-[540px]">
+            <div style="width:${Math.round(uiState.mapZoom * 100)}%; min-width:100%;" class="transition-all duration-200">
+              <svg viewBox="0 0 1000 620" class="w-full h-auto block select-none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <pattern id="gridPattern" width="25" height="25" patternUnits="userSpaceOnUse">
+                    <path d="M 25 0 L 0 0 0 25" fill="none" stroke="#E2E8F0" stroke-width="0.7"/>
+                  </pattern>
+                  <marker id="arrowGreen" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#16A34A"/>
+                  </marker>
+                </defs>
+
+                <!-- Background: Custom Uploaded Floorplan OR Crisp Vector Garagem Blueprint -->
+                ${appState.customFloorplanDataUrl ? `
+                  <rect width="1000" height="620" fill="#F8FAFC"/>
+                  <image href="${appState.customFloorplanDataUrl}" x="0" y="0" width="1000" height="620" preserveAspectRatio="xMidYMid meet"/>
+                ` : `
+                  <rect width="1000" height="620" fill="#F8FAFC"/>
+                  <rect width="1000" height="620" fill="url(#gridPattern)"/>
+
+                  <!-- Área Externa / Via de Acesso & Praça Ponto de Encontro -->
+                  <rect x="20" y="478" width="960" height="128" rx="14" fill="#ECFDF5" stroke="#86EFAC" stroke-width="1.5" stroke-dasharray="6 4"/>
+                  <text x="38" y="502" fill="#15803D" font-size="11" font-weight="700" font-family="Inter">ÁREA EXTERNA SEGURA · VIA DE ACESSO PORTARIA (AFASTADA &gt;40m DOS TANQUES)</text>
+
+                  <!-- Parede Externa do Galpão Principal -->
+                  <rect x="75" y="42" width="870" height="418" rx="10" fill="#FFFFFF" stroke="#0F1F44" stroke-width="4"/>
+
+                  <!-- SETOR 1: ALMOXARIFADO & PNEUS (Topo Esquerda) -->
+                  <rect x="77" y="44" width="235" height="225" fill="#EFF6FF" stroke="#93C5FD" stroke-width="2"/>
+                  <text x="92" y="68" fill="#1E3A8A" font-size="13" font-weight="800" font-family="Plus Jakarta Sans">ALMOXARIFADO &amp; PNEUS</text>
+                  <text x="92" y="84" fill="#64748B" font-size="10" font-family="JetBrains Mono">Risco Médio · Classe A/B</text>
+                  <!-- Prateleiras -->
+                  <rect x="95" y="102" width="85" height="20" rx="3" fill="#DBEAFE" stroke="#60A5FA"/>
+                  <rect x="95" y="132" width="85" height="20" rx="3" fill="#DBEAFE" stroke="#60A5FA"/>
+                  <rect x="210" y="102" width="80" height="60" rx="4" fill="#E0E7FF" stroke="#818CF8"/>
+                  <text x="250" y="136" text-anchor="middle" fill="#4338CA" font-size="9.5" font-weight="700">PNEUS</text>
+
+                  <!-- SETOR 2: ADMINISTRATIVO & TI (Baixo Esquerda) -->
+                  <rect x="77" y="269" width="235" height="189" fill="#F0FDFA" stroke="#5EEAD4" stroke-width="2"/>
+                  <text x="92" y="293" fill="#0F766E" font-size="13" font-weight="800" font-family="Plus Jakarta Sans">ADMINISTRATIVO &amp; TI</text>
+                  <text x="92" y="309" fill="#64748B" font-size="10" font-family="JetBrains Mono">Risco Baixo · Sala i9/CCO</text>
+                  <rect x="92" y="324" width="82" height="58" rx="4" fill="#CCFBF1" stroke="#14B8A6"/>
+                  <text x="133" y="357" text-anchor="middle" fill="#115E59" font-size="10" font-weight="700">TI / RACK</text>
+
+                  <!-- SETOR 3: OFICINA MECÂNICA (Topo Centro) -->
+                  <rect x="312" y="44" width="275" height="238" fill="#FFF7ED" stroke="#FDBA74" stroke-width="2"/>
+                  <text x="328" y="68" fill="#9A3412" font-size="13" font-weight="800" font-family="Plus Jakarta Sans">OFICINA MECÂNICA</text>
+                  <text x="328" y="84" fill="#64748B" font-size="10" font-family="JetBrains Mono">Risco Alto · Boxes &amp; Valas</text>
+                  <!-- Boxes de ônibus -->
+                  <rect x="330" y="100" width="70" height="115" rx="6" fill="#FFEDD5" stroke="#FB923C" stroke-dasharray="4 3"/>
+                  <text x="365" y="162" text-anchor="middle" fill="#9A3412" font-size="10" font-weight="700">BOX 01</text>
+                  <rect x="415" y="100" width="70" height="115" rx="6" fill="#FFEDD5" stroke="#FB923C" stroke-dasharray="4 3"/>
+                  <text x="450" y="162" text-anchor="middle" fill="#9A3412" font-size="10" font-weight="700">VALA ÓLEO</text>
+                  <rect x="500" y="100" width="70" height="115" rx="6" fill="#FFEDD5" stroke="#FB923C" stroke-dasharray="4 3"/>
+                  <text x="535" y="162" text-anchor="middle" fill="#9A3412" font-size="10" font-weight="700">BOX 03</text>
+
+                  <!-- SETOR 4: OFICINA ELÉTRICA & SUBESTAÇÃO (Baixo Centro) -->
+                  <rect x="312" y="282" width="275" height="176" fill="#FEFCE8" stroke="#FDE047" stroke-width="2"/>
+                  <text x="328" y="306" fill="#854D0E" font-size="13" font-weight="800" font-family="Plus Jakarta Sans">ELÉTRICA &amp; SUBESTAÇÃO</text>
+                  <text x="328" y="322" fill="#64748B" font-size="10" font-family="JetBrains Mono">Risco Alto · NR-10 / Baterias</text>
+                  <rect x="478" y="340" width="92" height="68" rx="4" fill="#FEF08A" stroke="#CA8A04"/>
+                  <text x="524" y="378" text-anchor="middle" fill="#713F12" font-size="10" font-weight="800">SUBESTAÇÃO</text>
+
+                  <!-- SETOR 5: ABASTECIMENTO & PÁTIO DIESEL (Direita) -->
+                  <rect x="587" y="44" width="356" height="414" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="2"/>
+                  <text x="605" y="68" fill="#991B1B" font-size="13" font-weight="800" font-family="Plus Jakarta Sans">ABASTECIMENTO &amp; PÁTIO DIESEL</text>
+                  <text x="605" y="84" fill="#7F1D1D" font-size="10" font-family="JetBrains Mono">Risco Alto · Líquidos Inflamáveis (Classe B)</text>
+                  <!-- Ilha Bombas + Tanque -->
+                  <rect x="655" y="112" width="140" height="48" rx="8" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+                  <text x="725" y="140" text-anchor="middle" fill="#991B1B" font-size="11" font-weight="800">⛽ ILHA DIESEL</text>
+                  <rect x="830" y="112" width="94" height="92" rx="10" fill="#FECACA" stroke="#B91C1C" stroke-width="2"/>
+                  <text x="877" y="155" text-anchor="middle" fill="#7F1D1D" font-size="10.5" font-weight="800">TANQUE</text>
+                  <text x="877" y="170" text-anchor="middle" fill="#7F1D1D" font-size="10" font-weight="700">DIESEL</text>
+                  <!-- Vagas ônibus -->
+                  <rect x="625" y="255" width="120" height="42" rx="6" fill="#FFFFFF" stroke="#FCA5A5" stroke-dasharray="5 3"/>
+                  <text x="685" y="280" text-anchor="middle" fill="#94A3B8" font-size="10" font-weight="600">PISTA ÔNIBUS 01</text>
+                  <rect x="625" y="315" width="120" height="42" rx="6" fill="#FFFFFF" stroke="#FCA5A5" stroke-dasharray="5 3"/>
+                  <text x="685" y="340" text-anchor="middle" fill="#94A3B8" font-size="10" font-weight="600">PISTA ÔNIBUS 02</text>
+                `}
+
+                <!-- LAYER: ROTAS DE FUGA ANIMADAS -->
+                ${uiState.mapLayers.routes ? `
+                  <g fill="none" stroke="#16A34A" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.92">
+                    <!-- Rota Almoxarifado / Adm -> S4 e S1 -> PE -->
+                    <path d="M 190 190 L 190 278 L 85 278" class="route-flow" marker-end="url(#arrowGreen)"/>
+                    <path d="M 190 278 L 190 435 L 88 455 L 88 560 L 440 560" class="route-flow" marker-end="url(#arrowGreen)"/>
+                    <!-- Rota Oficina / Elétrica -> S2 -> PE -->
+                    <path d="M 440 195 L 440 452 L 440 540" class="route-flow" marker-end="url(#arrowGreen)"/>
+                    <!-- Rota Abastecimento / Pátio -> S3 -> PE -->
+                    <path d="M 760 220 L 760 415 L 932 415 L 932 560 L 520 560" class="route-flow" marker-end="url(#arrowGreen)"/>
+                  </g>
+                ` : ''}
+
+                <!-- LAYER: SAÍDAS DE EMERGÊNCIA -->
+                ${uiState.mapLayers.exits ? FLOORPLAN_EXITS.map(ex => {
+                  const cx = (ex.x / 100) * 1000;
+                  const cy = (ex.y / 100) * 620;
+                  const isSel = sel.kind === 'exit' && sel.id === ex.id;
+                  return `
+                    <g onclick="selectMapItem('exit', '${ex.id}')" class="cursor-pointer">
+                      ${isSel ? `<circle cx="${cx}" cy="${cy}" r="22" fill="#16A34A" class="pin-pulse"/>` : ''}
+                      <rect x="${cx - 22}" y="${cy - 14}" width="44" height="28" rx="7" fill="#16A34A" stroke="#FFFFFF" stroke-width="2.5"/>
+                      <text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="800" font-family="JetBrains Mono">${ex.code} 🚪</text>
+                    </g>
+                  `;
+                }).join('') : ''}
+
+                <!-- LAYER: HIDRANTES & CORTES -->
+                ${uiState.mapLayers.critical ? FLOORPLAN_CRITICAL.map(cr => {
+                  const cx = (cr.x / 100) * 1000;
+                  const cy = (cr.y / 100) * 620;
+                  const isSel = sel.kind === 'critical' && sel.id === cr.id;
+                  const fill = cr.type === 'HIDRANTE' ? '#0284C7' : '#D97706';
+                  return `
+                    <g onclick="selectMapItem('critical', '${cr.id}')" class="cursor-pointer">
+                      ${isSel ? `<circle cx="${cx}" cy="${cy}" r="18" fill="${fill}" class="pin-pulse"/>` : ''}
+                      <circle cx="${cx}" cy="${cy}" r="15" fill="${fill}" stroke="#FFFFFF" stroke-width="2.5"/>
+                      <text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="800" font-family="JetBrains Mono">${cr.code}</text>
+                    </g>
+                  `;
+                }).join('') : ''}
+
+                <!-- LAYER: PONTO DE ENCONTRO -->
+                ${uiState.mapLayers.assembly ? (() => {
+                  const cx = (ASSEMBLY_POINT.x / 100) * 1000;
+                  const cy = (ASSEMBLY_POINT.y / 100) * 620;
+                  const isSel = sel.kind === 'pe';
+                  return `
+                    <g onclick="selectMapItem('pe', 'pe-01')" class="cursor-pointer">
+                      ${isSel ? `<circle cx="${cx}" cy="${cy}" r="30" fill="#16A34A" class="pin-pulse"/>` : ''}
+                      <rect x="${cx - 92}" y="${cy - 20}" width="184" height="40" rx="12" fill="#15803D" stroke="#FFFFFF" stroke-width="3"/>
+                      <text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="800" font-family="Plus Jakarta Sans">🏁 PONTO DE ENCONTRO</text>
+                    </g>
+                  `;
+                })() : ''}
+
+                <!-- LAYER: EXTINTORES (12 PINOS IDENTIFICADOS POR TIPO & ALERTA) -->
+                ${uiState.mapLayers.extinguishers ? visibleExts.map(ext => {
+                  const cx = (ext.x / 100) * 1000;
+                  const cy = (ext.y / 100) * 620;
+                  const ag = AGENT_TYPES[ext.agent];
+                  const isSel = sel.kind === 'ext' && sel.id === ext.id;
+                  const alertRing = ext.health.isRed;
+                  return `
+                    <g onclick="selectMapItem('ext', '${ext.id}')" class="cursor-pointer">
+                      ${(isSel || alertRing) ? `<circle cx="${cx}" cy="${cy}" r="22" fill="${alertRing ? '#DC2626' : ag.badgeBg}" class="pin-pulse"/>` : ''}
+                      <circle cx="${cx}" cy="${cy}" r="18" fill="${ag.badgeBg}" stroke="${alertRing ? '#FEF08A' : '#FFFFFF'}" stroke-width="${isSel ? '4' : '2.5'}"/>
+                      <text x="${cx}" y="${cy - 1}" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="800" font-family="JetBrains Mono">${ag.code}</text>
+                      <text x="${cx}" y="${cy + 9}" text-anchor="middle" fill="#F8FAFC" font-size="7.5" font-weight="700" font-family="JetBrains Mono">${ext.code.replace('EXT-', 'E')}</text>
+                      ${alertRing ? `<circle cx="${cx + 14}" cy="${cy - 14}" r="7" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.5"/><text x="${cx + 14}" y="${cy - 11}" text-anchor="middle" fill="#FFFFFF" font-size="9" font-weight="900">!</text>` : ''}
+                    </g>
+                  `;
+                }).join('') : ''}
+              </svg>
+            </div>
+          </div>
+
+          <!-- Legend Bar -->
+          <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600 px-1">
+            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-[#DC2626]"></span>PQS ABC</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-[#1E293B]"></span>CO₂ (Elétrica/TI)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-[#0284C7]"></span>Espuma (Diesel)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-[#2563EB]"></span>Água (Classe A)</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-600"></span>Saídas & Rotas de Fuga</span>
+            <span class="inline-flex items-center gap-1.5"><span class="px-1 rounded-full bg-fire-600 text-white font-bold text-[9px]">!</span>Vencido / ≤30d</span>
+          </div>
+        </div>
+
+        <!-- Detail Side Card / Bottom Sheet -->
+        <div class="xl:col-span-4 min-w-0 bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 sm:p-5">
+          ${detailHTML}
+        </div>
+      </div>
+
+      <!-- Complete Extinguisher Inventory List (Dual Mobile Cards + Desktop Table) -->
+      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-card overflow-hidden">
+        <div class="p-4 sm:p-5 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-display font-bold text-base text-navy-900">Inventário Completo de Extintores (${visibleExts.length})</h2>
+            <p class="text-xs text-slate-500">Toque em qualquer item para localizar imediatamente na planta baixa.</p>
+          </div>
+        </div>
+
+        <!-- Mobile Cards (< lg) -->
+        <div class="lg:hidden divide-y divide-slate-100">
+          ${visibleExts.map(ext => {
+            const ag = AGENT_TYPES[ext.agent];
+            const sec = getSectorById(ext.sectorId);
+            return `
+              <div onclick="selectMapItem('ext', '${ext.id}'); window.scrollTo({top: 120, behavior: 'smooth'});" class="p-4 space-y-2 text-xs cursor-pointer ${ext.health.isRed ? 'bg-fire-50/60 border-l-4 border-l-fire-600' : 'hover:bg-slate-50'}">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="px-1.5 py-0.5 rounded font-mono font-bold text-[10.5px] text-white" style="background:${ag.badgeBg}">${ext.code} · ${ag.code}</span>
+                      <span class="font-bold text-navy-900">${escapeHtml(ag.label)} (${ext.capacity})</span>
+                    </div>
+                    <div class="text-[11px] text-slate-600 mt-1">${escapeHtml(ext.locationDesc)} · ${escapeHtml(sec.shortName)}</div>
+                  </div>
+                  ${getExtHealthBadgeHTML(ext.health)}
+                </div>
+                <div class="flex items-center justify-between text-[11px] font-mono text-slate-500 pt-1">
+                  <span>Recarga: ${formatDateBR(ext.rechargeDue)}</span>
+                  <span class="font-sans font-semibold text-navy-800">Localizar no mapa ↑</span>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <!-- Desktop Table (lg+) -->
+        <div class="hidden lg:block overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-slate-50 border-b border-slate-200/80 text-[10.5px] uppercase tracking-wider text-slate-500">
+              <tr>
+                <th class="py-3 px-4">Código / Agente</th>
+                <th class="py-3 px-4">Tipo & Capacidade</th>
+                <th class="py-3 px-4">Setor / Localização</th>
+                <th class="py-3 px-4">Recarga</th>
+                <th class="py-3 px-4">Status</th>
+                <th class="py-3 px-4 text-right">Ação</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${visibleExts.map(ext => {
+                const ag = AGENT_TYPES[ext.agent];
+                const sec = getSectorById(ext.sectorId);
+                return `
+                  <tr class="${ext.health.isRed ? 'bg-fire-50/50 hover:bg-fire-50' : 'hover:bg-slate-50'} transition">
+                    <td class="py-3 px-4 font-mono whitespace-nowrap">
+                      <span class="px-2 py-0.5 rounded text-white font-bold text-[11px]" style="background:${ag.badgeBg}">${ext.code} · ${ag.code}</span>
+                    </td>
+                    <td class="py-3 px-4 font-semibold text-navy-900">${escapeHtml(ag.label)} <span class="text-slate-500 font-normal">(${ext.capacity})</span></td>
+                    <td class="py-3 px-4">
+                      <div class="font-medium text-slate-800">${escapeHtml(ext.locationDesc)}</div>
+                      <div class="text-[10.5px] text-slate-400">${escapeHtml(sec.name)}</div>
+                    </td>
+                    <td class="py-3 px-4 font-mono whitespace-nowrap">${formatDateBR(ext.rechargeDue)}</td>
+                    <td class="py-3 px-4 whitespace-nowrap">${getExtHealthBadgeHTML(ext.health)}</td>
+                    <td class="py-3 px-4 text-right whitespace-nowrap">
+                      <button onclick="selectMapItem('ext', '${ext.id}'); window.scrollTo({top: 120, behavior: 'smooth'});" class="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-navy-900 hover:text-white font-semibold text-[11px] transition">Ver no Mapa</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ============================================================================
+// VIEW 3: EQUIPE DE BRIGADISTAS (FOTOS, DEPARTAMENTO, TURNO & NBR 14276)
+// ============================================================================
+function updateTeamFilter(field, val) {
+  uiState[field] = val;
+  renderMain();
+  if (field === 'teamSearch') {
+    const el = document.getElementById('team-search-input');
+    if (el) { el.focus(); el.setSelectionRange(val.length, val.length); }
+  }
+}
+
+function handleBrigadistaPhotoUpload(brigId, input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    const b = appState.brigadistas.find(x => x.id === brigId);
+    if (!b) return;
+    b.photo = ev.target.result;
+    saveBrigadeState(appState);
+    renderMain();
+    showToast('Foto Atualizada!', `Foto de ${b.name} atualizada no cadastro da Brigada.`, 'success');
+  };
+  reader.readAsDataURL(file);
+}
+
+function renderTeamView() {
+  const a = computeBrigadeAnalytics(appState);
+  const q = uiState.teamSearch.trim().toLowerCase();
+
+  const filtered = a.members.filter(m => {
+    if (q && !(m.name.toLowerCase().includes(q) || m.departmentName.toLowerCase().includes(q) || m.roleInBrigade.toLowerCase().includes(q) || m.matricula.includes(q))) return false;
+    if (uiState.teamSectorFilter !== 'ALL' && m.sectorId !== uiState.teamSectorFilter) return false;
+    if (uiState.teamShiftFilter !== 'ALL' && m.shift !== uiState.teamShiftFilter) return false;
+    if (uiState.teamOnlyOnSite && !m.onSiteNow) return false;
+    return true;
+  });
+
+  return `
+    <div class="animate-view space-y-5 sm:space-y-6">
+      <!-- Header -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">Equipe de Brigadistas & Dimensionamento NBR 14276</h1>
+          <p class="text-xs text-slate-500 mt-1">Identificação visual com foto, departamento, turno, carga horária individual e cobertura por setor.</p>
+        </div>
+        <button onclick="openAddBrigadistaModal()" class="w-full sm:w-auto justify-center min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-navy-900 hover:bg-fire-600 text-white font-display font-bold text-xs uppercase tracking-wide transition whitespace-nowrap shrink-0">
+          + Adicionar Brigadista
+        </button>
+      </div>
+
+      <!-- NBR Dimensioning Summary Strip -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        ${a.sectorStats.map(s => {
+          const active = uiState.teamSectorFilter === s.id;
+          const ok = s.deficit === 0;
+          return `
+            <button onclick="updateTeamFilter('teamSectorFilter', '${active ? 'ALL' : s.id}')"
+              class="text-left rounded-2xl p-3.5 border transition ${
+                active ? 'bg-navy-900 text-white border-navy-900 shadow-cardHover' : (ok ? 'bg-white border-slate-200/80 hover:border-navy-800 shadow-card' : 'bg-fire-50/70 border-red-300 hover:border-fire-600 shadow-card')
+              }">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-[10px] font-mono uppercase ${active ? 'text-blue-200' : 'text-slate-400'}">Risco ${s.riskLevel}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${active ? 'bg-white/15 text-white' : (ok ? 'bg-emerald-50 text-emerald-700' : 'bg-fire-600 text-white')}">${s.aptosCount}/${s.nbrRequired}</span>
+              </div>
+              <div class="font-display font-bold text-xs mt-1 truncate ${active ? 'text-white' : 'text-navy-900'}">${escapeHtml(s.shortName)}</div>
+              <div class="text-[10.5px] mt-1 ${active ? 'text-slate-300' : (ok ? 'text-emerald-700' : 'text-fire-700 font-semibold')}">
+                ${ok ? '✓ NBR OK' : `Falta ${s.deficit} apto(s)`}
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      <!-- Filters -->
+      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 space-y-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
+          <div class="sm:col-span-2 lg:col-span-5">
+            <input id="team-search-input" type="text" value="${escapeHtml(uiState.teamSearch)}" oninput="updateTeamFilter('teamSearch', this.value)"
+              placeholder="Buscar brigadista por nome, matrícula ou departamento..."
+              class="w-full min-h-[42px] sm:min-h-0 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm sm:text-xs focus:outline-none focus:ring-2 focus:ring-navy-800/30"/>
+          </div>
+          <div class="lg:col-span-4">
+            <select onchange="updateTeamFilter('teamSectorFilter', this.value)" class="w-full min-h-[42px] sm:min-h-0 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+              <option value="ALL">Todos os Departamentos / Setores</option>
+              ${SECTORS.map(s => `<option value="${s.id}" ${uiState.teamSectorFilter === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="lg:col-span-3">
+            <select onchange="updateTeamFilter('teamShiftFilter', this.value)" class="w-full min-h-[42px] sm:min-h-0 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+              <option value="ALL">Todos os Turnos</option>
+              <option value="Manhã" ${uiState.teamShiftFilter === 'Manhã' ? 'selected' : ''}>Turno Manhã</option>
+              <option value="Tarde" ${uiState.teamShiftFilter === 'Tarde' ? 'selected' : ''}>Turno Tarde</option>
+              <option value="Noite" ${uiState.teamShiftFilter === 'Noite' ? 'selected' : ''}>Turno Noite</option>
+            </select>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <button onclick="updateTeamFilter('teamOnlyOnSite', ${!uiState.teamOnlyOnSite})"
+            class="px-3 py-1.5 rounded-full text-xs font-bold border transition ${
+              uiState.teamOnlyOnSite ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+            }">
+            🟢 Somente "Na Garagem Agora" (${a.members.filter(m => m.onSiteNow).length})
+          </button>
+          <span class="text-xs text-slate-500">Exibindo <strong>${filtered.length}</strong> de ${a.members.length} integrantes</span>
+        </div>
+      </div>
+
+      <!-- Brigadistas Photo Cards Grid (1 -> 2 -> 3) -->
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        ${filtered.length === 0 ? `
+          <div class="md:col-span-2 xl:col-span-3 bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">
+            Nenhum brigadista encontrado com os filtros aplicados.
+          </div>
+        ` : filtered.map(m => {
+          const isZero = m.trainingStatus === 'SEM_TREINAMENTO';
+          return `
+            <div class="bg-white rounded-2xl border ${isZero ? 'border-red-300 bg-fire-50/20' : 'border-slate-200/80'} shadow-card p-4 flex flex-col justify-between gap-3.5">
+              <div class="flex items-start gap-3.5">
+                <div class="relative shrink-0">
+                  <img src="${m.photo}" alt="${escapeHtml(m.name)}" class="w-16 h-16 rounded-2xl object-cover border-2 ${isZero ? 'border-fire-500' : 'border-navy-900/15'} shadow-sm"/>
+                  <label title="Trocar foto real do brigadista" class="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-navy-900 hover:bg-fire-600 text-white text-[11px] flex items-center justify-center cursor-pointer shadow border border-white">
+                    📷
+                    <input type="file" accept="image/*" onchange="handleBrigadistaPhotoUpload('${m.id}', this)" class="hidden"/>
+                  </label>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <h3 class="font-display font-bold text-sm text-navy-900 leading-tight">${escapeHtml(m.name)}</h3>
+                  </div>
+                  <div class="text-[11px] font-semibold text-fire-700 mt-0.5">${escapeHtml(m.roleInBrigade)}</div>
+                  <div class="text-[11px] text-slate-500 mt-0.5 truncate">${escapeHtml(m.departmentName)} · Mat. ${m.matricula}</div>
+                  <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+                    <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">Turno ${m.shift}</span>
+                    ${m.onSiteNow
+                      ? `<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">🟢 Na garagem</span>`
+                      : `<span class="px-2 py-0.5 rounded-md bg-slate-50 text-slate-400 border border-slate-200 text-[10px]">Fora de turno</span>`
+                    }
+                  </div>
+                </div>
+              </div>
+
+              <!-- Individual Training Hours Progress -->
+              <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1.5">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="font-semibold text-slate-600">Carga Horária Individual</span>
+                  <span class="font-mono font-extrabold ${isZero ? 'text-fire-700' : 'text-navy-900'}">${m.totalHours}h <span class="text-[10.5px] font-normal text-slate-400">/ ${m.annualGoalHours}h</span></span>
+                </div>
+                <div class="h-2 bg-white rounded-full overflow-hidden border border-slate-200">
+                  <div class="h-full rounded-full ${isZero ? 'bg-fire-500' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-500' : 'bg-emerald-500')}" style="width:${Math.max(isZero ? 0 : 8, m.progressPct)}%"></div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                  ${getTrainingBadgeHTML(m)}
+                  <span class="text-[10.5px] font-mono text-slate-400">${m.lastTrainingDate ? `Últ.: ${formatDateBR(m.lastTrainingDate)}` : 'Sem registro'}</span>
+                </div>
+              </div>
+
+              <!-- Actions -->
+              <div class="grid grid-cols-2 gap-2">
+                <a href="tel:${m.phone.replace(/\D/g, '')}" class="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center justify-center gap-1 transition">
+                  <span>📞 Ligar</span>
+                </a>
+                <button onclick="openLogTrainingModal('${m.id}')" class="min-h-[40px] px-3 py-2 rounded-xl bg-navy-900 hover:bg-emerald-600 text-white font-semibold text-xs transition">
+                  + Registrar Treino
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+// ============================================================================
+// VIEW 4: GUIA DE TREINAMENTOS MENSAIS & CARGA HORÁRIA INDIVIDUAL
+// ============================================================================
+function setTrainingFilter(status) {
+  uiState.trainingStatusFilter = status;
+  renderMain();
+}
+
+function updateTrainingSearch(val) {
+  uiState.trainingSearch = val;
+  renderMain();
+  const el = document.getElementById('training-search-input');
+  if (el) { el.focus(); el.setSelectionRange(val.length, val.length); }
+}
+
+function renderTrainingView() {
+  const a = computeBrigadeAnalytics(appState);
+  const q = uiState.trainingSearch.trim().toLowerCase();
+
+  // Order strictly by risk: SEM_TREINAMENTO (0h) -> ATRASADO (>30d) -> EM_DIA
+  const rank = { SEM_TREINAMENTO: 0, ATRASADO: 1, EM_DIA: 2 };
+  const list = [...a.members]
+    .sort((x, y) => (rank[x.trainingStatus] - rank[y.trainingStatus]) || (x.totalHours - y.totalHours))
+    .filter(m => {
+      if (uiState.trainingStatusFilter !== 'ALL' && m.trainingStatus !== uiState.trainingStatusFilter) return false;
+      if (q && !(m.name.toLowerCase().includes(q) || m.departmentName.toLowerCase().includes(q) || m.matricula.includes(q))) return false;
+      return true;
+    });
+
+  return `
+    <div class="animate-view space-y-5 sm:space-y-6">
+      <!-- Header -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">Guia de Treinamentos Mensais & Carga Horária</h1>
+          <p class="text-xs text-slate-500 mt-1">Acompanhe quem está com treinamento atrasado (&gt;30d), carga horária individual (meta 2h/mês = 24h/ano) e quem ainda tem <strong>0h (nunca treinou)</strong>.</p>
+        </div>
+        <button onclick="openLogTrainingModal()" class="w-full sm:w-auto justify-center min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-display font-bold text-xs uppercase tracking-wide transition whitespace-nowrap shrink-0">
+          + Lançar Treinamento Mensal
+        </button>
+      </div>
+
+      <!-- 4 Interactive Filter Cards (0h | Atrasados | Em Dia | Horas Totais) -->
+      <div class="grid grid-cols-1 min-[440px]:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+        <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'ALL' : 'SEM_TREINAMENTO'}')"
+          class="text-left rounded-2xl p-4 border-2 transition ${
+            uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'bg-fire-600 text-white border-fire-700 shadow-fireGlow' : 'bg-white border-red-300 hover:border-fire-600 shadow-card'
+          }">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold uppercase ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'text-red-100' : 'text-fire-700'}">🚨 Nunca Treinaram (0h)</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'bg-white/20 text-white' : 'blink-red-white border'}">Crítico</span>
+          </div>
+          <div class="font-display font-extrabold text-3xl mt-1.5 tabular-nums">${a.semTreino.length}</div>
+          <div class="text-[11px] mt-1 ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'text-red-100' : 'text-slate-500'}">Clique para filtrar quem tem 0h</div>
+        </button>
+
+        <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'ATRASADO' ? 'ALL' : 'ATRASADO'}')"
+          class="text-left rounded-2xl p-4 border-2 transition ${
+            uiState.trainingStatusFilter === 'ATRASADO' ? 'bg-amber-600 text-white border-amber-700 shadow-cardHover' : 'bg-white border-amber-300 hover:border-amber-500 shadow-card'
+          }">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold uppercase ${uiState.trainingStatusFilter === 'ATRASADO' ? 'text-amber-100' : 'text-amber-800'}">⏰ Atrasados (&gt;30d)</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${uiState.trainingStatusFilter === 'ATRASADO' ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-800 border border-amber-200'}">Mensal</span>
+          </div>
+          <div class="font-display font-extrabold text-3xl mt-1.5 tabular-nums">${a.atrasados.length}</div>
+          <div class="text-[11px] mt-1 ${uiState.trainingStatusFilter === 'ATRASADO' ? 'text-amber-100' : 'text-slate-500'}">Sem reciclagem mensal no prazo</div>
+        </button>
+
+        <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'EM_DIA' ? 'ALL' : 'EM_DIA'}')"
+          class="text-left rounded-2xl p-4 border-2 transition ${
+            uiState.trainingStatusFilter === 'EM_DIA' ? 'bg-emerald-600 text-white border-emerald-700 shadow-cardHover' : 'bg-white border-emerald-200 hover:border-emerald-500 shadow-card'
+          }">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold uppercase ${uiState.trainingStatusFilter === 'EM_DIA' ? 'text-emerald-100' : 'text-emerald-700'}">✅ Em Dia (Mês Atual)</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${uiState.trainingStatusFilter === 'EM_DIA' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}">Aptos</span>
+          </div>
+          <div class="font-display font-extrabold text-3xl mt-1.5 tabular-nums">${a.emDia.length}</div>
+          <div class="text-[11px] mt-1 ${uiState.trainingStatusFilter === 'EM_DIA' ? 'text-emerald-100' : 'text-slate-500'}">Treinaram nos últimos 30 dias</div>
+        </button>
+
+        <button onclick="setTrainingFilter('ALL')"
+          class="text-left rounded-2xl p-4 border-2 transition ${
+            uiState.trainingStatusFilter === 'ALL' ? 'bg-navy-900 text-white border-navy-900 shadow-cardHover' : 'bg-white border-slate-200 hover:border-navy-800 shadow-card'
+          }">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold uppercase ${uiState.trainingStatusFilter === 'ALL' ? 'text-blue-200' : 'text-slate-500'}">⏱️ Carga Horária Total</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${uiState.trainingStatusFilter === 'ALL' ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'}">Todos (${a.members.length})</span>
+          </div>
+          <div class="font-display font-extrabold text-3xl mt-1.5 tabular-nums">${a.totalHoursAll}h</div>
+          <div class="text-[11px] mt-1 ${uiState.trainingStatusFilter === 'ALL' ? 'text-slate-300' : 'text-slate-500'}">Média individual: ${a.avgHours}h / ano</div>
+        </button>
+      </div>
+
+      <!-- Search + Tracker List -->
+      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-card overflow-hidden">
+        <div class="p-4 sm:p-5 border-b border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="text-xs font-semibold text-slate-700">
+            Exibindo <strong>${list.length}</strong> brigadista${list.length === 1 ? '' : 's'} (ordenados por prioridade: 0h → Atrasados → Em Dia)
+          </div>
+          <input id="training-search-input" type="text" value="${escapeHtml(uiState.trainingSearch)}" oninput="updateTrainingSearch(this.value)"
+            placeholder="Filtrar por nome, matrícula ou setor..."
+            class="w-full sm:w-72 min-h-[42px] sm:min-h-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs focus:outline-none focus:ring-2 focus:ring-navy-800/30"/>
+        </div>
+
+        <!-- Mobile & Tablet Stacked Cards (< xl) -->
+        <div class="xl:hidden divide-y divide-slate-100">
+          ${list.map(m => `
+            <div class="p-4 space-y-3 text-xs ${m.trainingStatus === 'SEM_TREINAMENTO' ? 'bg-fire-50/50 border-l-4 border-l-fire-600' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-50/35 border-l-4 border-l-amber-500' : '')}">
+              <div class="flex items-start justify-between gap-2.5">
+                <div class="flex items-center gap-3 min-w-0">
+                  <img src="${m.photo}" alt="${escapeHtml(m.name)}" class="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0"/>
+                  <div class="min-w-0">
+                    <div class="font-display font-bold text-sm text-navy-900 truncate">${escapeHtml(m.name)}</div>
+                    <div class="text-[11px] text-slate-500 truncate">${escapeHtml(m.departmentName)} · ${escapeHtml(m.roleInBrigade)}</div>
+                  </div>
+                </div>
+                ${getTrainingBadgeHTML(m)}
+              </div>
+
+              <div class="grid grid-cols-3 gap-2 bg-white rounded-xl p-2.5 border border-slate-200/70 text-center font-mono">
+                <div>
+                  <div class="text-[9.5px] font-sans uppercase text-slate-400">Formação</div>
+                  <div class="font-bold text-navy-900">${m.formationHours}h</div>
+                </div>
+                <div>
+                  <div class="text-[9.5px] font-sans uppercase text-slate-400">Mensais</div>
+                  <div class="font-bold text-navy-900">${m.monthlyHours}h</div>
+                </div>
+                <div>
+                  <div class="text-[9.5px] font-sans uppercase text-slate-400">Total Indiv.</div>
+                  <div class="font-extrabold ${m.totalHours === 0 ? 'text-fire-700' : 'text-emerald-700'}">${m.totalHours}h</div>
+                </div>
+              </div>
+
+              <div class="text-[11px] text-slate-600">
+                <strong>Último treino:</strong> ${m.lastTrainingDate ? `${formatDateBR(m.lastTrainingDate)} — ${escapeHtml(m.lastTrainingTopic)}` : 'Nenhum treinamento registrado ainda (0h)'}
+              </div>
+
+              <div class="grid grid-cols-2 gap-2">
+                <button onclick="openTrainingHistoryModal('${m.id}')" class="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold">
+                  Histórico (${(m.trainings || []).length})
+                </button>
+                <button onclick="openLogTrainingModal('${m.id}')" class="min-h-[40px] px-3 py-1.5 rounded-xl bg-navy-900 hover:bg-emerald-600 text-white font-semibold">
+                  + Lançar Treino
+                </button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+
+        <!-- Desktop Table (xl+) — 5 clean columns that never clip at 1280px/1440px -->
+        <div class="hidden xl:block overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-slate-50 border-b border-slate-200/80 text-[10.5px] uppercase tracking-wider text-slate-500">
+              <tr>
+                <th class="py-3 px-3.5">Brigadista / Departamento</th>
+                <th class="py-3 px-3">Status Mensal</th>
+                <th class="py-3 px-3">Carga Horária Individual</th>
+                <th class="py-3 px-3">Último Treinamento</th>
+                <th class="py-3 px-3.5 text-right">Ações</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${list.map(m => `
+                <tr class="${m.trainingStatus === 'SEM_TREINAMENTO' ? 'bg-fire-50/45' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-50/30' : 'hover:bg-slate-50')} transition">
+                  <td class="py-3 px-3.5">
+                    <div class="flex items-center gap-2.5">
+                      <img src="${m.photo}" alt="${escapeHtml(m.name)}" class="w-9 h-9 rounded-xl object-cover border border-slate-200 shrink-0"/>
+                      <div class="min-w-0">
+                        <div class="font-display font-bold text-navy-900 truncate max-w-[190px]">${escapeHtml(m.name)}</div>
+                        <div class="text-[11px] text-slate-500 truncate max-w-[190px]">${escapeHtml(m.departmentName)}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="py-3 px-3 whitespace-nowrap">${getTrainingBadgeHTML(m)}</td>
+                  <td class="py-3 px-3 w-48">
+                    <div class="flex items-center justify-between gap-2 text-[11px] font-mono mb-1">
+                      <span class="font-extrabold ${m.totalHours === 0 ? 'text-fire-700' : 'text-navy-900'}">${m.totalHours}h</span>
+                      <span class="text-slate-400">Meta ${m.annualGoalHours}h</span>
+                    </div>
+                    <div class="h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div class="h-full rounded-full ${m.totalHours === 0 ? 'bg-fire-500' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-500' : 'bg-emerald-500')}" style="width:${Math.max(m.totalHours === 0 ? 0 : 8, m.progressPct)}%"></div>
+                    </div>
+                    <div class="text-[10px] text-slate-400 font-mono mt-1">Form. ${m.formationHours}h + Mensal ${m.monthlyHours}h</div>
+                  </td>
+                  <td class="py-3 px-3">
+                    <div class="font-mono text-[11px] text-slate-700">${m.lastTrainingDate ? formatDateBR(m.lastTrainingDate) : '—'}</div>
+                    <div class="text-[11px] text-slate-500 truncate max-w-[180px]">${escapeHtml(m.lastTrainingTopic)}</div>
+                  </td>
+                  <td class="py-3 px-3.5 text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1.5">
+                      <button onclick="openTrainingHistoryModal('${m.id}')" class="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-[11px]">Histórico</button>
+                      <button onclick="openLogTrainingModal('${m.id}')" class="px-2.5 py-1.5 rounded-lg bg-navy-900 hover:bg-emerald-600 text-white font-semibold text-[11px]">+ Treinar</button>
+                    </div>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ============================================================================
+// VIEW 5: CENTRAL DE EMERGÊNCIA (SIRENE BOMBEIRO + ALERTA ESTILO DEFESA CIVIL)
+// ============================================================================
+function setEmergencyField(field, val) {
+  uiState[field] = val;
+  renderMain();
+}
+
+function requestBrowserPushPermission() {
+  if (!('Notification' in window)) {
+    showToast('Navegador sem Web Push', 'Este navegador não suporta Notification API.', 'warning');
+    return;
+  }
+  Notification.requestPermission().then(perm => {
+    if (perm === 'granted') {
+      new Notification('🚨 Brigada Expresso Planalto — Alertas Ativos', {
+        body: 'Notificações Web Push habilitadas neste dispositivo para alertas de emergência.'
+      });
+      showToast('Notificações Ativadas!', 'Alertas Push do navegador habilitados para este dispositivo.', 'success');
+    } else {
+      showToast('Permissão Negada', 'Habilite notificações nas configurações do navegador para receber avisos.', 'warning');
+    }
+  });
+}
+
+// Hold-to-trigger 2s anti-accidental trigger
+function startHoldEmergency(ev) {
+  if (ev) ev.preventDefault();
+  cancelHoldEmergency();
+  uiState.holdStart = performance.now();
+  const ring = document.getElementById('hold-progress-ring');
+  const pctEl = document.getElementById('hold-progress-label');
+  const circumference = 2 * Math.PI * 56; // r = 56
+
+  const tick = (now) => {
+    const elapsed = now - uiState.holdStart;
+    const progress = Math.min(1, elapsed / 2000);
+    if (ring) ring.style.strokeDashoffset = String(circumference * (1 - progress));
+    if (pctEl) pctEl.textContent = progress < 1 ? `SEGURANDO... ${Math.ceil((2000 - elapsed) / 1000)}s` : 'DISPARANDO!';
+    if (progress >= 1) {
+      uiState.holdRaf = null;
+      triggerActiveEmergency();
+      return;
+    }
+    uiState.holdRaf = requestAnimationFrame(tick);
+  };
+  uiState.holdRaf = requestAnimationFrame(tick);
+}
+
+function cancelHoldEmergency() {
+  if (uiState.holdRaf) {
+    cancelAnimationFrame(uiState.holdRaf);
+    uiState.holdRaf = null;
+  }
+  const ring = document.getElementById('hold-progress-ring');
+  const pctEl = document.getElementById('hold-progress-label');
+  if (ring) ring.style.strokeDashoffset = String(2 * Math.PI * 56);
+  if (pctEl) pctEl.textContent = 'SEGURE 2s PARA DISPARAR';
+}
+
+function triggerActiveEmergency() {
+  const sec = getSectorById(uiState.emergencySectorId);
+  const typeMap = {
+    INCENDIO: '🔥 INCÊNDIO / PRINCÍPIO DE FOGO',
+    ABANDONO: '🏃 ABANDONO IMEDIATO DE ÁREA',
+    APH: '🚑 EMERGÊNCIA MÉDICA / PRIMEIROS SOCORROS',
+    VAZAMENTO: '🛢️ VAZAMENTO DE DIESEL / PRODUTO QUÍMICO'
+  };
+
+  const checklist = {};
+  SECTORS.forEach(s => { checklist[s.id] = false; });
+
+  uiState.activeEmergency = {
+    mode: uiState.emergencyMode,
+    type: uiState.emergencyType,
+    typeLabel: typeMap[uiState.emergencyType] || 'EMERGÊNCIA GERAL',
+    sectorId: uiState.emergencySectorId,
+    sectorName: sec.name,
+    nearestExit: sec.nearestExit,
+    startedAt: Date.now(),
+    elapsedSec: 0,
+    soundMuted: false,
+    checklist
+  };
+
+  // Dispara som real da sirene de bombeiro / Defesa Civil
+  SirenEngine.start(uiState.emergencySound || 'fire');
+
+  // Dispara Web Notification do sistema se autorizada
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try {
+      new Notification(`🚨 ${uiState.emergencyMode === 'REAL' ? 'ALERTA EXTREMO' : 'SIMULADO'} · BRIGADA EXPRESSO PLANALTO`, {
+        body: `${uiState.activeEmergency.typeLabel} em ${sec.name}. Dirija-se imediatamente ao Ponto de Encontro via ${sec.nearestExit}.`,
+        requireInteraction: true
+      });
+    } catch {}
+  }
+
+  renderEmergencyOverlay();
+  if (uiState.emergencyTimerRef) clearInterval(uiState.emergencyTimerRef);
+  uiState.emergencyTimerRef = setInterval(() => {
+    if (!uiState.activeEmergency) return;
+    uiState.activeEmergency.elapsedSec = Math.floor((Date.now() - uiState.activeEmergency.startedAt) / 1000);
+    const timerNode = document.getElementById('emg-live-timer');
+    if (timerNode) timerNode.textContent = formatDurationMMSS(uiState.activeEmergency.elapsedSec);
+  }, 1000);
+}
+
+function toggleActiveEmergencyMute() {
+  if (!uiState.activeEmergency) return;
+  if (uiState.activeEmergency.soundMuted) {
+    SirenEngine.start(uiState.emergencySound || 'fire');
+    uiState.activeEmergency.soundMuted = false;
+  } else {
+    SirenEngine.stop();
+    uiState.activeEmergency.soundMuted = true;
+  }
+  renderEmergencyOverlay();
+}
+
+function toggleEmergencyChecklistSector(sectorId) {
+  if (!uiState.activeEmergency) return;
+  uiState.activeEmergency.checklist[sectorId] = !uiState.activeEmergency.checklist[sectorId];
+  renderEmergencyOverlay();
+}
+
+function stopActiveEmergency(saveToHistory = true) {
+  SirenEngine.stop();
+  if (uiState.emergencyTimerRef) {
+    clearInterval(uiState.emergencyTimerRef);
+    uiState.emergencyTimerRef = null;
+  }
+  const emg = uiState.activeEmergency;
+  uiState.activeEmergency = null;
+
+  const ov = document.getElementById('emergency-overlay');
+  if (ov) {
+    ov.classList.add('hidden');
+    ov.classList.remove('flex');
+    ov.innerHTML = '';
+  }
+
+  if (saveToHistory && emg) {
+    const confirmedCount = Object.values(emg.checklist).filter(Boolean).length;
+    appState.drills.unshift({
+      id: 'drill-' + Date.now(),
+      date: getTodayISO(),
+      type: emg.mode === 'REAL' ? 'Emergência Real' : 'Simulado',
+      incident: emg.typeLabel.replace(/^[^\wÀ-ú]+\s*/, ''),
+      sectorId: emg.sectorId,
+      durationSec: Math.max(5, emg.elapsedSec),
+      participants: 52 + confirmedCount * 2,
+      notes: `${confirmedCount}/${SECTORS.length} setores confirmados no Ponto de Encontro.`
+    });
+    saveBrigadeState(appState);
+    renderAll();
+    showToast('Ocorrência Encerrada & Registrada', `Tempo total: ${formatDurationMMSS(Math.max(5, emg.elapsedSec))} · Sirene desligada.`, 'success');
+  }
+}
+
+function renderEmergencyOverlay() {
+  const ov = document.getElementById('emergency-overlay');
+  const emg = uiState.activeEmergency;
+  if (!ov || !emg) return;
+
+  ov.classList.remove('hidden');
+  ov.classList.add('flex');
+
+  const confirmedCount = Object.values(emg.checklist).filter(Boolean).length;
+  const isReal = emg.mode === 'REAL';
+
+  ov.innerHTML = `
+    <!-- Civil Defense Flashing Top Banner -->
+    <div class="${isReal ? 'emergency-flash-bar' : 'bg-amber-600'} px-4 py-4 text-center border-b-2 border-white/25 shrink-0">
+      <div class="max-w-3xl mx-auto flex flex-wrap items-center justify-center gap-2">
+        <span class="px-2.5 py-0.5 rounded bg-black/30 font-mono text-xs font-extrabold uppercase tracking-wider">
+          ${isReal ? '⚠️ ALERTA EXTREMO · ESTILO DEFESA CIVIL' : '🧪 SIMULADO DE TREINAMENTO ATIVO'}
+        </span>
+        <span class="text-xs font-mono font-bold text-white/95">BRIGADA DE INCÊNDIO · EXPRESSO PLANALTO</span>
+      </div>
+      <div class="font-display font-extrabold text-xl sm:text-3xl mt-1.5 tracking-tight leading-tight">${escapeHtml(emg.typeLabel)}</div>
+    </div>
+
+    <div class="flex-1 max-w-3xl w-full mx-auto p-4 sm:p-6 space-y-5">
+      <!-- Siren Sound Wave + Live Evacuation Timer -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div class="rounded-2xl bg-white/[0.07] border border-white/15 p-4 flex items-center justify-between gap-3">
+          <div>
+            <div class="text-[11px] font-mono uppercase text-red-300">Sirene de Bombeiro</div>
+            <div class="font-display font-bold text-sm mt-0.5">${emg.soundMuted ? '🔇 Som Silenciado' : '🔊 Tocando em Alta Potência'}</div>
+          </div>
+          <div class="flex items-center gap-2">
+            ${!emg.soundMuted ? `
+              <div class="flex items-center gap-1 h-7">
+                ${[0, 0.12, 0.24, 0.36, 0.48].map(d => `<span class="w-1.5 h-full rounded-full bg-fire-500 siren-bar" style="animation-delay:${d}s"></span>`).join('')}
+              </div>
+            ` : ''}
+            <button onclick="toggleActiveEmergencyMute()" class="min-h-[42px] px-3.5 py-2 rounded-xl ${emg.soundMuted ? 'bg-fire-600 text-white' : 'bg-white text-navy-950'} font-bold text-xs whitespace-nowrap">
+              ${emg.soundMuted ? '🔊 Religar' : '🔇 Silenciar'}
+            </button>
+          </div>
+        </div>
+
+        <div class="rounded-2xl bg-white/[0.07] border border-white/15 p-4 flex items-center justify-between">
+          <div>
+            <div class="text-[11px] font-mono uppercase text-emerald-300">Cronômetro de Evacuação</div>
+            <div class="text-[11px] text-slate-300">Meta segura: &lt; 03:00 min</div>
+          </div>
+          <div id="emg-live-timer" class="font-mono font-extrabold text-3xl text-white tabular-nums">${formatDurationMMSS(emg.elapsedSec)}</div>
+        </div>
+      </div>
+
+      <!-- Mandatory Escape Guidance -->
+      <div class="rounded-2xl bg-emerald-950/80 border-2 border-emerald-500 p-4 sm:p-5 space-y-2">
+        <div class="text-xs font-mono font-bold uppercase text-emerald-300">Instrução Imediata · Setor Afetado: ${escapeHtml(emg.sectorName)}</div>
+        <div class="font-display font-extrabold text-base sm:text-lg text-white leading-snug">
+          ➡️ Siga pela rota verde: ${escapeHtml(emg.nearestExit)}
+        </div>
+        <div class="text-xs text-emerald-100">
+          🏁 Reúna-se no <strong>${escapeHtml(ASSEMBLY_POINT.name)}</strong>. Não utilize veículos e não retorne para buscar objetos pessoais.
+        </div>
+      </div>
+
+      <!-- 1-Tap Emergency Calls -->
+      <div class="grid grid-cols-3 gap-2.5">
+        <a href="tel:193" class="min-h-[54px] rounded-xl bg-fire-600 hover:bg-fire-500 text-white flex flex-col items-center justify-center p-2 font-display font-extrabold shadow-fireGlow">
+          <span class="text-base font-mono">📞 193</span>
+          <span class="text-[10px] uppercase">Bombeiros</span>
+        </a>
+        <a href="tel:192" class="min-h-[54px] rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white flex flex-col items-center justify-center p-2 font-display font-extrabold">
+          <span class="text-base font-mono">📞 192</span>
+          <span class="text-[10px] uppercase">SAMU</span>
+        </a>
+        <a href="tel:199" class="min-h-[54px] rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white flex flex-col items-center justify-center p-2 font-display font-extrabold">
+          <span class="text-base font-mono">📞 199</span>
+          <span class="text-[10px] uppercase">Defesa Civil</span>
+        </a>
+      </div>
+
+      <!-- Digital Roll Call at Assembly Point -->
+      <div class="rounded-2xl bg-white/[0.06] border border-white/15 p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="font-display font-bold text-sm text-white">🏁 Chamada Digital no Ponto de Encontro</div>
+            <div class="text-[11px] text-slate-300">Confirme cada setor evacuado e sem ausentes.</div>
+          </div>
+          <span class="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 font-mono text-xs font-bold text-emerald-300">
+            ${confirmedCount} / ${SECTORS.length} setores seguros
+          </span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          ${SECTORS.map(s => {
+            const ok = Boolean(emg.checklist[s.id]);
+            return `
+              <button onclick="toggleEmergencyChecklistSector('${s.id}')" class="min-h-[44px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
+                ok ? 'bg-emerald-600/30 border-emerald-400 text-white' : 'bg-white/[0.04] border-white/15 text-slate-200 hover:bg-white/10'
+              }">
+                <span class="text-xs font-semibold truncate">${escapeHtml(s.shortName)} (${s.populationPerShift} pess.)</span>
+                <span class="font-mono text-xs font-bold shrink-0">${ok ? '✓ SEGURO' : 'Pendente'}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+
+      <!-- End Emergency CTA -->
+      <div class="pt-2 pb-6">
+        <button onclick="stopActiveEmergency(true)" class="w-full min-h-[52px] rounded-2xl bg-white hover:bg-emerald-50 text-navy-950 font-display font-extrabold text-sm uppercase tracking-wide shadow-xl transition">
+          ✓ Encerrar Ocorrência, Desligar Sirene &amp; Salvar Tempo
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function renderEmergencyView() {
+  const circumference = 2 * Math.PI * 56;
+  const isReal = uiState.emergencyMode === 'REAL';
+  const pushSupported = 'Notification' in window;
+  const pushGranted = pushSupported && Notification.permission === 'granted';
+
+  return `
+    <div class="animate-view space-y-5 sm:space-y-6">
+      <!-- Header -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">Central de Emergência · Sirene &amp; Alerta Estilo Defesa Civil</h1>
+          <p class="text-xs text-slate-500 mt-1">Acionamento protegido contra disparo acidental (segurar 2s) com som real de sirene de bombeiro e chamada no Ponto de Encontro.</p>
+        </div>
+        <button onclick="requestBrowserPushPermission()" class="w-full sm:w-auto justify-center min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl border ${pushGranted ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-white text-navy-900 border-slate-200 hover:bg-slate-50'} font-semibold text-xs transition whitespace-nowrap shrink-0">
+          ${pushGranted ? '✓ Web Push Habilitado neste Dispositivo' : '🔔 Ativar Notificação Push (Teste)'}
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 items-stretch">
+        <!-- Left Config Panel -->
+        <div class="xl:col-span-7 min-w-0 bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 sm:p-6 space-y-5">
+          <!-- Mode Switch: SIMULADO vs REAL -->
+          <div>
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">1. Tipo de Acionamento (Evita Pânico em Treinos)</label>
+            <div class="grid grid-cols-2 gap-2.5">
+              <button onclick="setEmergencyField('emergencyMode', 'SIMULADO')" class="min-h-[48px] p-3 rounded-xl border-2 text-left transition ${
+                !isReal ? 'bg-amber-50 border-amber-500 text-amber-950' : 'bg-slate-50 border-slate-200 text-slate-600'
+              }">
+                <div class="font-display font-extrabold text-xs sm:text-sm">🧪 Modo Simulado</div>
+                <div class="text-[11px] opacity-80">Treinamento e cronômetro</div>
+              </button>
+              <button onclick="setEmergencyField('emergencyMode', 'REAL')" class="min-h-[48px] p-3 rounded-xl border-2 text-left transition ${
+                isReal ? 'bg-fire-50 border-fire-600 text-fire-700' : 'bg-slate-50 border-slate-200 text-slate-600'
+              }">
+                <div class="font-display font-extrabold text-xs sm:text-sm">🚨 Emergência Real</div>
+                <div class="text-[11px] opacity-80">Alerta extremo geral</div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Occurrence Type -->
+          <div>
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">2. Natureza da Ocorrência</label>
+            <div class="grid grid-cols-2 gap-2">
+              ${[
+                { k: 'INCENDIO', lbl: '🔥 Incêndio' },
+                { k: 'ABANDONO', lbl: '🏃 Abandono Geral' },
+                { k: 'APH', lbl: '🚑 Primeiros Socorros' },
+                { k: 'VAZAMENTO', lbl: '🛢️ Vazamento Diesel' }
+              ].map(t => `
+                <button onclick="setEmergencyField('emergencyType', '${t.k}')" class="min-h-[44px] px-3 py-2.5 rounded-xl border text-xs font-bold transition text-left ${
+                  uiState.emergencyType === t.k ? 'bg-navy-900 text-white border-navy-900' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }">${t.lbl}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- Sector + Siren Sound -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">3. Setor da Ocorrência</label>
+              <select onchange="setEmergencyField('emergencySectorId', this.value)" class="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-navy-900">
+                ${SECTORS.map(s => `<option value="${s.id}" ${uiState.emergencySectorId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">4. Toque Sonoro de Alerta</label>
+              <select onchange="setEmergencyField('emergencySound', this.value)" class="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-navy-900">
+                <option value="fire" ${uiState.emergencySound === 'fire' ? 'selected' : ''}>🚒 Sirene de Bombeiro (Contínua)</option>
+                <option value="civil_defense" ${uiState.emergencySound === 'civil_defense' ? 'selected' : ''}>📢 Tom Defesa Civil + Sirene</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Quick 1-tap emergency dial -->
+          <div class="pt-3 border-t border-slate-100">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Acionamento Rápido Externo (1 Toque)</div>
+            <div class="grid grid-cols-3 gap-2">
+              <a href="tel:193" class="min-h-[44px] rounded-xl bg-fire-50 hover:bg-red-100 border border-red-200 text-fire-700 font-bold text-xs flex items-center justify-center gap-1">📞 193 Bombeiros</a>
+              <a href="tel:192" class="min-h-[44px] rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1">📞 192 SAMU</a>
+              <a href="tel:199" class="min-h-[44px] rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1">📞 199 Def. Civil</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Trigger Pod (Hold 2s) -->
+        <div class="xl:col-span-5 min-w-0 rounded-2xl sidebar-brigada text-white p-5 sm:p-7 border border-white/10 shadow-xl flex flex-col items-center justify-between text-center gap-5">
+          <div class="space-y-1">
+            <span class="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold uppercase ${isReal ? 'bg-fire-600 text-white' : 'bg-amber-500 text-navy-950'}">
+              ${isReal ? 'PRONTO · EMERGÊNCIA REAL' : 'PRONTO · MODO SIMULADO'}
+            </span>
+            <h2 class="font-display font-extrabold text-lg text-white pt-1">Disparar Sirene &amp; Aviso Geral</h2>
+            <p class="text-xs text-slate-300">Mantenha pressionado por 2 segundos para evitar disparo acidental.</p>
+          </div>
+
+          <!-- Circular Hold-2s Button -->
+          <div class="relative w-44 h-44 flex items-center justify-center no-select">
+            <svg class="absolute inset-0 w-full h-full -rotate-90 pointer-events-none" viewBox="0 0 132 132">
+              <circle cx="66" cy="66" r="56" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="8"/>
+              <circle id="hold-progress-ring" cx="66" cy="66" r="56" fill="none" stroke="${isReal ? '#EF4444' : '#F59E0B'}" stroke-width="8" stroke-linecap="round"
+                stroke-dasharray="${circumference.toFixed(1)}" stroke-dashoffset="${circumference.toFixed(1)}"/>
+            </svg>
+            <button
+              onmousedown="startHoldEmergency(event)" onmouseup="cancelHoldEmergency()" onmouseleave="cancelHoldEmergency()"
+              ontouchstart="startHoldEmergency(event)" ontouchend="cancelHoldEmergency()" ontouchcancel="cancelHoldEmergency()"
+              class="w-32 h-32 rounded-full ${isReal ? 'bg-gradient-to-br from-fire-500 to-fire-700 shadow-fireGlow' : 'bg-gradient-to-br from-amber-500 to-orange-600'} text-white font-display font-extrabold flex flex-col items-center justify-center gap-1 active:scale-95 transition cursor-pointer border-4 border-white/20">
+              <span class="text-3xl">🚨</span>
+              <span id="hold-progress-label" class="text-[10px] tracking-wide px-2 leading-tight">SEGURE 2s PARA DISPARAR</span>
+            </button>
+          </div>
+
+          <div class="w-full space-y-2">
+            <button onclick="testQuickSirenToast()" class="w-full min-h-[42px] px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-bold transition">
+              🔊 Ouvir Teste Curto de Sirene (3s)
+            </button>
+            <button onclick="triggerActiveEmergency()" class="w-full min-h-[40px] px-4 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white text-[11px] font-semibold transition">
+              Abrir Tela Cheia Estilo Defesa Civil (1 clique p/ demonstração) →
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Technical Viability Card (Civil Defense 3-Layer Architecture) -->
+      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 sm:p-6">
+        <h2 class="font-display font-bold text-base text-navy-900 mb-1">Como Todos Recebem Mesmo com o App Fechado (Arquitetura 3 Camadas)</h2>
+        <p class="text-xs text-slate-500 mb-4">O canal nativo da Defesa Civil (Cell Broadcast) é exclusivo do governo/Anatel — abaixo está a arquitetura corporativa viável em 3 níveis:</p>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+            <span class="px-2 py-0.5 rounded bg-navy-900 text-white font-mono text-[10px] font-bold">NÍVEL 1 · ATIVO AGORA</span>
+            <h3 class="font-display font-bold text-sm text-navy-900 mt-2">Web App / PWA + Sirene Web Audio</h3>
+            <p class="text-slate-600 mt-1 leading-relaxed">Sirene real gerada offline, alerta tela cheia estilo Defesa Civil, vibração e Web Push para testes imediatos via link.</p>
+          </div>
+          <div class="p-4 rounded-xl bg-fire-50/70 border border-red-200">
+            <span class="px-2 py-0.5 rounded bg-fire-600 text-white font-mono text-[10px] font-bold">NÍVEL 2 · PRODUÇÃO NATIVA</span>
+            <h3 class="font-display font-bold text-sm text-navy-900 mt-2">Android Alarm + iOS Critical Alerts</h3>
+            <p class="text-slate-600 mt-1 leading-relaxed">Empacotando com Capacitor/Flutter: acorda a tela bloqueada com app fechado e fura o modo silencioso ("Não Perturbe").</p>
+          </div>
+          <div class="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200">
+            <span class="px-2 py-0.5 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold">NÍVEL 3 · REDUNDÂNCIA 100%</span>
+            <h3 class="font-display font-bold text-sm text-navy-900 mt-2">WhatsApp + Ligação + Sirene IoT</h3>
+            <p class="text-slate-600 mt-1 leading-relaxed">Edge Function no Supabase dispara WhatsApp/SMS/Voz simultâneos e pode acionar uma sirene física Wi-Fi na garagem.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ============================================================================
+// MODAIS INTERATIVOS (LANÇAR TREINO, HISTÓRICO DE TREINOS, ADICIONAR BRIGADISTA)
+// ============================================================================
+function closeModal() {
+  const root = document.getElementById('modal-root');
+  if (root) {
+    root.classList.add('hidden');
+    root.classList.remove('flex');
+    root.innerHTML = '';
+  }
+}
+
+function openLogTrainingModal(preBrigId = null) {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  const targetId = preBrigId || appState.brigadistas[0]?.id;
+
+  root.classList.remove('hidden');
+  root.classList.add('flex');
+  root.innerHTML = `
+    <div class="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-view sm:my-auto">
+      <div class="px-5 py-4 bg-navy-900 text-white flex items-center justify-between gap-2">
+        <div>
+          <h3 class="font-display font-bold text-base">🎓 Registrar Treinamento de Brigadista</h3>
+          <p class="text-[11px] text-slate-300 mt-0.5">Atualiza imediatamente a carga horária individual e o status mensal.</p>
+        </div>
+        <button onclick="closeModal()" class="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white">✕</button>
+      </div>
+      <div class="p-5 space-y-4 text-xs overflow-y-auto">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Brigadista</label>
+          <select id="tr-brig-select" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-navy-900">
+            ${appState.brigadistas.map(b => `<option value="${b.id}" ${b.id === targetId ? 'selected' : ''}>${escapeHtml(b.name)} — ${escapeHtml(b.departmentName)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Data do Treinamento</label>
+            <input id="tr-date-input" type="date" value="${getTodayISO()}" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 font-mono"/>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Carga Horária (horas)</label>
+            <input id="tr-hours-input" type="number" min="1" max="24" value="2" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold"/>
+          </div>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Tema / Módulo Prático (NBR 14276)</label>
+          <input id="tr-topic-input" type="text" value="Treinamento Mensal: Combate c/ Extintores & Abandono de Área" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300"/>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Instrutor Responsável</label>
+          <input id="tr-inst-input" type="text" value="Adriana Silva · TST / Bombeiro Civil" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300"/>
+        </div>
+        <div class="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold">Cancelar</button>
+          <button onclick="confirmLogTraining()" class="min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-display font-bold">
+            ✓ Salvar Treinamento
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function confirmLogTraining() {
+  const brigId = document.getElementById('tr-brig-select')?.value;
+  const date = document.getElementById('tr-date-input')?.value || getTodayISO();
+  const hours = Math.max(1, Number(document.getElementById('tr-hours-input')?.value || 2));
+  const topic = (document.getElementById('tr-topic-input')?.value || 'Treinamento Mensal Brigada').trim();
+  const instructor = (document.getElementById('tr-inst-input')?.value || 'SESMT').trim();
+
+  const b = appState.brigadistas.find(x => x.id === brigId);
+  if (!b) return;
+  if (!Array.isArray(b.trainings)) b.trainings = [];
+  b.trainings.unshift({ date, topic, hours, instructor });
+  if (b.roleInBrigade.includes('Candidat')) {
+    b.roleInBrigade = 'Brigadista Combate';
+  }
+  saveBrigadeState(appState);
+  closeModal();
+  renderAll();
+  showToast('Treinamento Registrado!', `+${hours}h lançadas para ${b.name}. Cobertura NBR e Prontidão atualizadas!`, 'success');
+}
+
+function openTrainingHistoryModal(brigId) {
+  const b = appState.brigadistas.find(x => x.id === brigId);
+  if (!b) return;
+  const m = computeBrigadistaMetrics(b);
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+
+  root.classList.remove('hidden');
+  root.classList.add('flex');
+  root.innerHTML = `
+    <div class="bg-white rounded-t-2xl sm:rounded-2xl max-w-xl w-full max-h-[92dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-view sm:my-auto">
+      <div class="px-5 py-4 bg-navy-900 text-white flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <img src="${m.photo}" class="w-10 h-10 rounded-xl object-cover border border-white/20 shrink-0"/>
+          <div class="min-w-0">
+            <div class="font-display font-bold text-sm truncate">${escapeHtml(m.name)}</div>
+            <div class="text-[11px] text-slate-300 truncate">${escapeHtml(m.departmentName)} · Total ${m.totalHours}h</div>
+          </div>
+        </div>
+        <button onclick="closeModal()" class="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white shrink-0">✕</button>
+      </div>
+      <div class="p-5 space-y-3 text-xs overflow-y-auto">
+        <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+          <span>Formação Inicial: <strong>${m.formationHours}h</strong> · Reciclagens Mensais: <strong>${m.monthlyHours}h</strong></span>
+          ${getTrainingBadgeHTML(m)}
+        </div>
+        ${(m.trainings || []).length === 0 ? `
+          <div class="p-6 text-center rounded-xl border border-dashed border-red-300 bg-fire-50/40 text-fire-700 font-semibold">
+            Nenhum treinamento registrado ainda (0h). Este colaborador está bloqueado até concluir a formação.
+          </div>
+        ` : `
+          <div class="space-y-2">
+            ${m.trainings.map(t => `
+              <div class="p-3 rounded-xl border border-slate-200 bg-white flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-bold text-navy-900">${escapeHtml(t.topic)}</div>
+                  <div class="text-[11px] text-slate-500 mt-0.5">Instrutor: ${escapeHtml(t.instructor)} · ${formatDateBR(t.date)}</div>
+                </div>
+                <span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono font-bold shrink-0">+${t.hours}h</span>
+              </div>
+            `).join('')}
+          </div>
+        `}
+        <button onclick="openLogTrainingModal('${m.id}')" class="w-full min-h-[44px] rounded-xl bg-navy-900 hover:bg-emerald-600 text-white font-display font-bold">
+          + Lançar Novo Treinamento para ${escapeHtml(m.name.split(' ')[0])}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function openAddBrigadistaModal() {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  root.classList.remove('hidden');
+  root.classList.add('flex');
+  root.innerHTML = `
+    <div class="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-view sm:my-auto">
+      <div class="px-5 py-4 bg-navy-900 text-white flex items-center justify-between">
+        <div>
+          <h3 class="font-display font-bold text-base">+ Adicionar Integrante à Brigada</h3>
+          <p class="text-[11px] text-slate-300 mt-0.5">Novos integrantes sem horas entram automaticamente no alerta 0h.</p>
+        </div>
+        <button onclick="closeModal()" class="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white">✕</button>
+      </div>
+      <div class="p-5 space-y-3.5 text-xs overflow-y-auto">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Nome Completo</label>
+          <input id="nb-name" type="text" placeholder="Ex: Marcelo Augusto Silva" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300"/>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Matrícula</label>
+            <input id="nb-mat" type="text" value="${1450 + appState.brigadistas.length}" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 font-mono"/>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Turno</label>
+            <select id="nb-shift" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white">
+              <option value="Manhã">Manhã</option>
+              <option value="Tarde">Tarde</option>
+              <option value="Noite">Noite</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Setor / Departamento</label>
+            <select id="nb-sector" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white">
+              ${SECTORS.map(s => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Formação Inicial (h)</label>
+            <input id="nb-hours" type="number" min="0" max="40" value="0" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 font-mono"/>
+          </div>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Telefone / WhatsApp</label>
+          <input id="nb-phone" type="text" value="(61) 99900-0000" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 font-mono"/>
+        </div>
+        <div class="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold">Cancelar</button>
+          <button onclick="confirmAddBrigadista()" class="min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-xl bg-navy-900 hover:bg-fire-600 text-white font-display font-bold">
+            Salvar Brigadista
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function confirmAddBrigadista() {
+  const name = (document.getElementById('nb-name')?.value || '').trim();
+  if (!name) {
+    showToast('Informe o nome', 'Digite o nome do brigadista para continuar.', 'warning');
+    return;
+  }
+  const matricula = (document.getElementById('nb-mat')?.value || '1500').trim();
+  const shift = document.getElementById('nb-shift')?.value || 'Manhã';
+  const sectorId = document.getElementById('nb-sector')?.value || 'sec-aba';
+  const formationHours = Math.max(0, Number(document.getElementById('nb-hours')?.value || 0));
+  const phone = (document.getElementById('nb-phone')?.value || '(61) 99900-0000').trim();
+  const sec = getSectorById(sectorId);
+
+  appState.brigadistas.push({
+    id: 'br-' + Date.now(),
+    matricula,
+    name,
+    sectorId,
+    departmentName: sec.shortName,
+    roleInBrigade: formationHours > 0 ? 'Brigadista Combate' : 'Candidato / Novo Brigadista',
+    shift,
+    onSiteNow: shift === 'Manhã',
+    phone,
+    formationHours,
+    annualGoalHours: 24,
+    photo: makeBrigadistaPortrait({ bg1: '#1E3A8A', bg2: '#0F1F44', skin: '#D49A6A', hair: '#1E293B', shirt: formationHours > 0 ? '#DC2626' : '#475569' }),
+    trainings: formationHours > 0 ? [{ date: getTodayISO(), topic: 'Formação Inicial NBR 14276', hours: 2, instructor: 'Adriana Silva · TST' }] : []
+  });
+  saveBrigadeState(appState);
+  closeModal();
+  renderAll();
+  showToast('Brigadista Adicionado!', `${name} incluído em ${sec.shortName}.`, 'success');
+}
+
+// ============================================================================
+// INICIALIZAÇÃO
+// ============================================================================
+document.addEventListener('DOMContentLoaded', () => {
+  renderAll();
+});
+
+document.addEventListener('click', (e) => {
+  const root = document.getElementById('modal-root');
+  if (root && e.target === root) closeModal();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeModal();
+});
