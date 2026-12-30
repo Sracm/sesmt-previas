@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Expresso Planalto · SESMT Prévias Interativas (EPIs &amp; Brigada)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background:
+        radial-gradient(circle at 15% 0%, rgba(16, 185, 129, 0.14), transparent 36%),
+        radial-gradient(circle at 88% 10%, rgba(220, 38, 38, 0.14), transparent 38%),
+        linear-gradient(180deg, #071024 0%, #0F1F44 100%);
+    }
+    h1, h2 { font-family: 'Plus Jakarta Sans', 'Inter', sans-serif; }
+  </style>
+</head>
+<body class="min-h-screen text-white flex items-center justify-center p-4 sm:p-8">
+  <div class="max-w-4xl w-full space-y-6">
+    <div class="text-center space-y-2.5">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-mono text-emerald-300">
+        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+        EXPRESSO PLANALTO · SESMT · AMBIENTE DE TESTES (HTTPS)
+      </div>
+      <h1 class="text-2xl sm:text-4xl font-extrabold tracking-tight">Aplicativos Interativos · SESMT</h1>
+      <p class="text-xs sm:text-sm text-slate-300 max-w-xl mx-auto">
+        Escolha abaixo qual aplicativo você deseja abrir e testar no celular ou computador (ambiente isolado de prévia, com câmera Face ID e Sirene liberados via HTTPS).
+      </p>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <!-- Card 1: EPIs & Face ID (Adriana) -->
+      <a href="./adriana/" class="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.11] border border-white/15 hover:border-emerald-400/60 p-6 flex flex-col justify-between gap-5 transition shadow-2xl">
+        <div class="space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 flex items-center justify-center shadow-lg">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z"/></svg>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[11px] font-mono font-bold">NR-06 · Face ID</span>
+          </div>
+          <div>
+            <h2 class="text-xl font-extrabold text-white group-hover:text-emerald-300 transition">Gestão de EPIs &amp; Face ID</h2>
+            <p class="text-xs text-slate-300 mt-1.5 leading-relaxed">
+              Entrega biométrica por Face ID, Termo Digital NR-06 com envio WhatsApp/E-mail, histórico imutável em troca de cargo, alertas piscando ≤30d e guia de integração i9 (Supabase).
+            </p>
+          </div>
+        </div>
+        <div class="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold text-xs uppercase tracking-wide text-center group-hover:from-emerald-400 group-hover:to-cyan-400 transition">
+          Abrir Aplicativo EPIs &amp; Face ID →
+        </div>
+      </a>
+
+      <!-- Card 2: Brigada de Incêndio -->
+      <a href="./brigada-de-incendio/" class="group rounded-2xl bg-white/[0.07] hover:bg-white/[0.11] border border-white/15 hover:border-red-400/60 p-6 flex flex-col justify-between gap-5 transition shadow-2xl">
+        <div class="space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-red-500 to-red-700 text-white flex items-center justify-center shadow-lg">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.362 5.214A8.252 8.252 0 0112 21 8.25 8.25 0 016.038 7.048 8.287 8.287 0 009 9.6a8.983 8.983 0 013.361-6.867 8.21 8.21 0 003 2.48z"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 18a3.75 3.75 0 00.495-7.467 5.99 5.99 0 00-1.925 3.546 5.974 5.974 0 01-2.133-1A3.75 3.75 0 0012 18z"/></svg>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-red-500/20 text-red-200 border border-red-400/30 text-[11px] font-mono font-bold">NBR 14276 · NR-23</span>
+          </div>
+          <div>
+            <h2 class="text-xl font-extrabold text-white group-hover:text-red-300 transition">Brigada de Incêndio</h2>
+            <p class="text-xs text-slate-300 mt-1.5 leading-relaxed">
+              Planta baixa interativa com extintores, saídas e rotas de fuga, Sirene de Bombeiro + alerta estilo Defesa Civil, brigadistas com foto/setor, dimensionamento NBR e guia de treinamentos mensais.
+            </p>
+          </div>
+        </div>
+        <div class="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-red-600 to-red-500 text-white font-bold text-xs uppercase tracking-wide text-center group-hover:from-red-500 group-hover:to-red-400 transition">
+          Abrir Aplicativo Brigada de Incêndio →
+        </div>
+      </a>
+    </div>
+
+    <p class="text-center text-[11px] text-slate-400">
+      Ambiente de prévia separado — não altera o projeto principal Expresso Planalto i9.
+    </p>
+  </div>
+</body>
+</html>
