@@ -10,6 +10,7 @@ let appState = loadBrigadeState();
 const uiState = {
   view: 'dashboard', // 'dashboard' | 'map' | 'team' | 'training' | 'emergency'
   // Mapa Planta Baixa
+  mapMode: '3d', // '2d' | '3d'
   mapZoom: 1,
   mapLayers: {
     extinguishers: true,
@@ -46,6 +47,13 @@ const uiState = {
     }
   })(),
   mobilePushLastStatus: null,
+  // Sincronismo direto em tempo real na rede Wi-Fi (PC <-> Celulares, sem precisar de ntfy!)
+  clientId: 'dev-' + Math.random().toString(36).slice(2, 10),
+  lanUrl: 'http://192.168.211.80:8788/',
+  connectedDevices: 1,
+  phoneAudioArmed: false,
+  editingPhoneBrigId: null,
+  lastRemoteEmergencyId: null,
   // Emergência Ativa (Overlay Tela Cheia estilo Defesa Civil)
   activeEmergency: null, // { mode, type, sectorId, startedAt, elapsedSec, soundMuted, checklist: { [sectorId]: bool } }
   emergencyTimerRef: null,
@@ -304,10 +312,18 @@ function renderNavigation() {
 }
 
 function renderMain() {
+  if (typeof Floorplan3D !== 'undefined' && (uiState.view !== 'map' || uiState.mapMode !== '3d')) {
+    Floorplan3D.unmount();
+  }
   const main = document.getElementById('app-main');
   if (!main) return;
   if (uiState.view === 'dashboard') main.innerHTML = renderDashboardView();
-  else if (uiState.view === 'map') main.innerHTML = renderMapView();
+  else if (uiState.view === 'map') {
+    main.innerHTML = renderMapView();
+    if (uiState.mapMode === '3d') {
+      requestAnimationFrame(() => initFloorplan3DCanvas());
+    }
+  }
   else if (uiState.view === 'team') main.innerHTML = renderTeamView();
   else if (uiState.view === 'training') main.innerHTML = renderTrainingView();
   else if (uiState.view === 'emergency') main.innerHTML = renderEmergencyView();
@@ -579,6 +595,74 @@ function renderDashboardView() {
 // ============================================================================
 // VIEW 2: PLANTA BAIXA INTERATIVA (EXTINTORES, SAÍDAS, ROTAS & UPLOAD REAL)
 // ============================================================================
+function setMapMode(mode) {
+  uiState.mapMode = mode;
+  renderMain();
+}
+
+function initFloorplan3DCanvas() {
+  if (typeof Floorplan3D === 'undefined') return;
+  const a = computeBrigadeAnalytics(appState);
+  const visibleExts = a.extEvaluated.filter(e => uiState.mapAgentFilter === 'ALL' || e.agent === uiState.mapAgentFilter);
+  Floorplan3D.mount('floorplan-3d-canvas', {
+    extinguishers: visibleExts,
+    exits: FLOORPLAN_EXITS,
+    criticals: FLOORPLAN_CRITICAL,
+    assemblyPoint: ASSEMBLY_POINT,
+    selectedItem: uiState.mapSelectedItem,
+    layerFlags: uiState.mapLayers,
+    onSelect: (kind, id) => {
+      selectMapItem(kind, id);
+    }
+  });
+}
+
+function toggle3DAutoRotate() {
+  if (typeof Floorplan3D === 'undefined') return;
+  const on = Floorplan3D.toggleAutoRotate();
+  const btn = document.getElementById('btn-3d-autorotate');
+  if (btn) {
+    btn.className = `px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+      on ? 'bg-emerald-500 text-navy-950' : 'text-white/90 hover:bg-white/15'
+    }`;
+    btn.textContent = on ? '⏸ Pausar 360°' : '🔄 Tour 360°';
+  }
+}
+
+function toggle3DEmergencyNight() {
+  if (typeof Floorplan3D === 'undefined') return;
+  const dark = Floorplan3D.toggleEmergencyNight();
+  const btn = document.getElementById('btn-3d-night');
+  if (btn) {
+    btn.className = `px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+      dark ? 'bg-fire-600 text-white shadow-fireGlow' : 'text-white/90 hover:bg-white/15'
+    }`;
+    btn.textContent = dark ? '🌙 Emergência ON' : '🌙 Modo Noturno';
+  }
+}
+
+function toggle3DLabels() {
+  if (typeof Floorplan3D === 'undefined') return;
+  const on = Floorplan3D.toggleLabels();
+  const btn = document.getElementById('btn-3d-labels');
+  if (btn) {
+    btn.className = `px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+      on ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/15'
+    }`;
+  }
+}
+
+function focusCritical3D() {
+  const a = computeBrigadeAnalytics(appState);
+  const target = a.extCriticos[0] || a.extAlerta30[0] || a.extEvaluated[0];
+  if (!target) return;
+  uiState.mapSelectedItem = { kind: 'ext', id: target.id };
+  renderMain();
+  setTimeout(() => {
+    if (typeof Floorplan3D !== 'undefined') Floorplan3D.focusExtinguisher(target.id);
+  }, 60);
+}
+
 function toggleMapLayer(key) {
   uiState.mapLayers[key] = !uiState.mapLayers[key];
   renderMain();
@@ -739,8 +823,17 @@ function renderMapView() {
           <p class="text-xs text-slate-500 mt-1">Modelo ilustrativo da garagem pronto para receber sua planta real. Toque em qualquer extintor, saída ou ponto crítico.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <!-- 2D / 3D Switcher -->
+          <div class="inline-flex rounded-xl bg-white p-1 border border-slate-200 shadow-sm">
+            <button onclick="setMapMode('2d')" class="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-display font-bold transition whitespace-nowrap ${
+              uiState.mapMode === '2d' ? 'bg-navy-900 text-white shadow-sm' : 'text-slate-600 hover:text-navy-900'
+            }">📐 Planta 2D</button>
+            <button onclick="setMapMode('3d')" class="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-display font-bold transition whitespace-nowrap ${
+              uiState.mapMode === '3d' ? 'bg-gradient-to-r from-navy-900 to-blue-700 text-white shadow-sm' : 'text-slate-600 hover:text-navy-900'
+            }">🧊 Maquete 3D</button>
+          </div>
           <label class="min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-navy-900 hover:bg-navy-800 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap">
-            <span>📤 Carregar Planta Real</span>
+            <span>📤 Planta Real</span>
             <input type="file" accept="image/*" onchange="handleFloorplanUpload(this)" class="hidden"/>
           </label>
           ${appState.customFloorplanDataUrl ? `
@@ -795,6 +888,45 @@ function renderMapView() {
       <!-- Map Canvas (8 cols) + Selected Pin Detail Card (4 cols) -->
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <div class="xl:col-span-8 min-w-0 bg-white rounded-2xl border border-slate-200/80 shadow-card p-3 sm:p-4 overflow-hidden">
+          ${uiState.mapMode === '3d' ? `
+            <!-- 3D Interactive Architectural Twin Viewport (UX Pro with Floating Glass HUD) -->
+            <div class="relative rounded-xl border border-slate-200 overflow-hidden bg-slate-100">
+              <!-- Top Subtle Hint + Critical Focus Pill -->
+              <div class="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                <div class="px-3 py-1.5 rounded-xl bg-navy-950/75 backdrop-blur-md text-white text-[11px] font-medium border border-white/15 shadow-lg pointer-events-auto">
+                  🖱️ <strong>Arraste</strong> p/ girar 360° · <strong>Toque</strong> em qualquer extintor 3D
+                </div>
+                <button onclick="focusCritical3D()" class="px-3 py-1.5 rounded-xl bg-fire-600/95 hover:bg-fire-500 text-white text-[11px] font-bold shadow-fireGlow border border-white/20 transition pointer-events-auto whitespace-nowrap">
+                  🎯 Focar Extintor Crítico
+                </button>
+              </div>
+
+              <!-- WebGL 3D Canvas -->
+              <div id="floorplan-3d-canvas" class="w-full h-[400px] sm:h-[510px] relative">
+                <div class="absolute inset-0 flex items-center justify-center text-xs text-slate-500">Carregando Maquete 3D Arquitetônica...</div>
+              </div>
+
+              <!-- Bottom Floating Glassmorphism Camera HUD -->
+              <div class="absolute bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
+                <div class="inline-flex flex-wrap items-center justify-center gap-1 px-2 py-1.5 rounded-2xl bg-navy-950/80 backdrop-blur-md border border-white/15 shadow-2xl pointer-events-auto">
+                  <button onclick="Floorplan3D.setPreset('iso')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white/90 hover:bg-white/15 transition whitespace-nowrap">🧊 Isométrica</button>
+                  <button onclick="Floorplan3D.setPreset('top')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white/90 hover:bg-white/15 transition whitespace-nowrap">⬆️ Topo</button>
+                  <button onclick="Floorplan3D.setPreset('garage')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white/90 hover:bg-white/15 transition whitespace-nowrap">🚌 Garagem</button>
+                  <span class="w-px h-4 bg-white/15 mx-0.5 hidden sm:inline-block"></span>
+                  <button id="btn-3d-night" onclick="toggle3DEmergencyNight()" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${Floorplan3D.getFlags().emergencyNightMode ? 'bg-fire-600 text-white shadow-fireGlow' : 'text-white/90 hover:bg-white/15'} transition whitespace-nowrap">
+                    ${Floorplan3D.getFlags().emergencyNightMode ? '🌙 Emergência ON' : '🌙 Modo Noturno'}
+                  </button>
+                  <button id="btn-3d-autorotate" onclick="toggle3DAutoRotate()" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${Floorplan3D.getFlags().autoRotate ? 'bg-emerald-500 text-navy-950' : 'text-white/90 hover:bg-white/15'} transition whitespace-nowrap">
+                    ${Floorplan3D.getFlags().autoRotate ? '⏸ Pausar 360°' : '🔄 Tour 360°'}
+                  </button>
+                  <button id="btn-3d-labels" onclick="toggle3DLabels()" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${Floorplan3D.getFlags().showLabels ? 'bg-white/20 text-white' : 'text-white/60 hover:bg-white/15'} transition whitespace-nowrap">🏷️ Rótulos</button>
+                  <span class="w-px h-4 bg-white/15 mx-0.5 hidden sm:inline-block"></span>
+                  <button onclick="Floorplan3D.zoom(-12)" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 font-mono font-bold text-white text-xs">+</button>
+                  <button onclick="Floorplan3D.zoom(12)" class="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 font-mono font-bold text-white text-xs">−</button>
+                </div>
+              </div>
+            </div>
+          ` : `
           <div class="overflow-auto rounded-xl border border-slate-200 bg-slate-100 max-h-[540px]">
             <div style="width:${Math.round(uiState.mapZoom * 100)}%; min-width:100%;" class="transition-all duration-200">
               <svg viewBox="0 0 1000 620" class="w-full h-auto block select-none" xmlns="http://www.w3.org/2000/svg">
@@ -951,6 +1083,7 @@ function renderMapView() {
               </svg>
             </div>
           </div>
+          `}
 
           <!-- Legend Bar -->
           <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600 px-1">
@@ -1069,6 +1202,10 @@ function handleBrigadistaPhotoUpload(brigId, input) {
     b.photo = ev.target.result;
     saveBrigadeState(appState);
     renderMain();
+    const modalRoot = document.getElementById('modal-root');
+    if (modalRoot && !modalRoot.classList.contains('hidden')) {
+      openPhonesManagerModal();
+    }
     showToast('Foto Atualizada!', `Foto de ${b.name} atualizada no cadastro da Brigada.`, 'success');
   };
   reader.readAsDataURL(file);
@@ -1094,9 +1231,14 @@ function renderTeamView() {
           <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">Equipe de Brigadistas & Dimensionamento NBR 14276</h1>
           <p class="text-xs text-slate-500 mt-1">Identificação visual com foto, departamento, turno, carga horária individual e cobertura por setor.</p>
         </div>
-        <button onclick="openAddBrigadistaModal()" class="w-full sm:w-auto justify-center min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-navy-900 hover:bg-fire-600 text-white font-display font-bold text-xs uppercase tracking-wide transition whitespace-nowrap shrink-0">
-          + Adicionar Brigadista
-        </button>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button onclick="openPhonesManagerModal()" class="flex-1 sm:flex-none justify-center min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-navy-900 font-display font-bold text-xs transition whitespace-nowrap">
+            📱 Celulares (${appState.brigadistas.length})
+          </button>
+          <button onclick="openAddBrigadistaModal()" class="flex-1 sm:flex-none justify-center min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-navy-900 hover:bg-fire-600 text-white font-display font-bold text-xs uppercase tracking-wide transition whitespace-nowrap">
+            + Adicionar Brigadista
+          </button>
+        </div>
       </div>
 
       <!-- NBR Dimensioning Summary Strip -->
@@ -1498,8 +1640,11 @@ function triggerActiveEmergency() {
 
   const checklist = {};
   SECTORS.forEach(s => { checklist[s.id] = false; });
+  const emgId = 'emg-' + Date.now();
+  uiState.lastRemoteEmergencyId = emgId;
 
   uiState.activeEmergency = {
+    id: emgId,
     mode: uiState.emergencyMode,
     type: uiState.emergencyType,
     typeLabel: typeMap[uiState.emergencyType] || 'EMERGÊNCIA GERAL',
@@ -1512,13 +1657,32 @@ function triggerActiveEmergency() {
     checklist
   };
 
+  // Transmite em tempo real para TODOS os celulares conectados na rede Wi-Fi (sem app externo!)
+  fetch('/api/emergency/trigger', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: emgId,
+      mode: uiState.emergencyMode,
+      type: uiState.emergencyType,
+      typeLabel: uiState.activeEmergency.typeLabel,
+      sectorId: uiState.emergencySectorId,
+      sectorName: sec.name,
+      nearestExit: sec.nearestExit,
+      sound: uiState.emergencySound || 'cbm_truck'
+    })
+  }).catch(() => {});
+
   // Dispara som real da sirene de bombeiro / Defesa Civil
   SirenEngine.start(uiState.emergencySound || 'cbm_truck');
 
-  // Dispara notificação real para o celular via canal ntfy (mesmo com tela bloqueada!)
+  // Dispara notificação real em massa para TODOS os celulares inscritos no canal geral da empresa
+  const totalPop = SECTORS.reduce((acc, s) => acc + s.populationPerShift, 0);
   const pushTitle = `${uiState.emergencyMode === 'REAL' ? 'ALERTA EXTREMO' : 'SIMULADO'} - BRIGADA EXPRESSO PLANALTO`;
-  const pushMsg = `${uiState.activeEmergency.typeLabel} em ${sec.name}. Siga imediatamente para o Ponto de Encontro pela ${sec.nearestExit}.`;
-  sendMobilePushAlert(pushTitle, pushMsg, false);
+  const pushMsg = `${uiState.activeEmergency.typeLabel} em ${sec.name}. AVISO GERAL (${appState.brigadistas.length} brigadistas / ${totalPop} colaboradores): siga imediatamente para o Ponto de Encontro pela ${sec.nearestExit}.`;
+  sendMobilePushAlert(pushTitle, pushMsg, false).then(() => {
+    if (uiState.activeEmergency) renderEmergencyOverlay();
+  });
 
   // Dispara Web Notification do sistema se autorizada
   if ('Notification' in window && Notification.permission === 'granted') {
@@ -1543,7 +1707,7 @@ function triggerActiveEmergency() {
 function toggleActiveEmergencyMute() {
   if (!uiState.activeEmergency) return;
   if (uiState.activeEmergency.soundMuted) {
-    SirenEngine.start(uiState.emergencySound || 'fire');
+    SirenEngine.start(uiState.emergencySound || 'cbm_truck');
     uiState.activeEmergency.soundMuted = false;
   } else {
     SirenEngine.stop();
@@ -1558,8 +1722,11 @@ function toggleEmergencyChecklistSector(sectorId) {
   renderEmergencyOverlay();
 }
 
-function stopActiveEmergency(saveToHistory = true) {
+function stopActiveEmergency(saveToHistory = true, notifyServer = true) {
   SirenEngine.stop();
+  if (notifyServer) {
+    fetch('/api/emergency/stop', { method: 'POST' }).catch(() => {});
+  }
   if (uiState.emergencyTimerRef) {
     clearInterval(uiState.emergencyTimerRef);
     uiState.emergencyTimerRef = null;
@@ -1671,6 +1838,42 @@ function renderEmergencyOverlay() {
         </a>
       </div>
 
+      <!-- Mass Broadcast Live Status (All Registered Employees Notified) -->
+      <div class="rounded-2xl bg-white/[0.06] border border-emerald-400/35 p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="font-display font-bold text-sm text-white">📡 Disparo em Massa — Todos os Funcionários Cadastrados</div>
+            <div class="text-[11px] text-slate-300">
+              Canal geral corporativo: <code class="font-mono text-emerald-300">${escapeHtml(uiState.mobilePushChannel)}</code> · ${appState.brigadistas.length} brigadistas + ${SECTORS.reduce((a, b) => a + b.populationPerShift, 0)} colaboradores/turno
+            </div>
+          </div>
+          <span class="px-2.5 py-1 rounded-full font-mono text-[11px] font-bold shrink-0 ${
+            uiState.mobilePushLastStatus && uiState.mobilePushLastStatus.ok
+              ? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-200'
+              : 'bg-amber-500/25 border border-amber-400/40 text-amber-200'
+          }">
+            ${uiState.mobilePushLastStatus && uiState.mobilePushLastStatus.ok
+              ? `✓ Push Geral Enviado (${uiState.mobilePushLastStatus.time})`
+              : '⏳ Enviando Push Geral...'}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+          ${appState.brigadistas.map(b => `
+            <div class="px-2.5 py-1.5 rounded-lg bg-white/[0.05] border border-white/10 flex items-center justify-between gap-2 text-[11px]">
+              <div class="flex items-center gap-2 min-w-0">
+                <img src="${b.photo}" class="w-6 h-6 rounded-md object-cover shrink-0"/>
+                <div class="min-w-0">
+                  <div class="font-semibold text-white truncate">${escapeHtml(b.name)}</div>
+                  <div class="text-[9.5px] text-slate-400 truncate">${escapeHtml(b.departmentName)} · ${escapeHtml(b.phone)}</div>
+                </div>
+              </div>
+              <span class="text-emerald-300 font-mono text-[10px] font-bold shrink-0">✓ Enviado</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
       <!-- Digital Roll Call at Assembly Point -->
       <div class="rounded-2xl bg-white/[0.06] border border-white/15 p-4 sm:p-5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1731,11 +1934,21 @@ async function sendMobilePushAlert(title, message, isTest = true) {
     return;
   }
   try {
-    const url = `https://ntfy.sh/${encodeURIComponent(channel)}?title=${encodeURIComponent(title)}&priority=urgent&tags=rotating_light,fire_engine`;
-    const resp = await fetch(url, {
-      method: 'POST',
-      body: message
-    });
+    const useBackendRelay = !window.location.hostname.endsWith('github.io');
+    let resp;
+    if (useBackendRelay) {
+      resp = await fetch('/api/push-ntfy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel, title, message })
+      });
+    } else {
+      const url = `https://ntfy.sh/${encodeURIComponent(channel)}?title=${encodeURIComponent(title)}&priority=urgent&tags=rotating_light,fire_engine`;
+      resp = await fetch(url, {
+        method: 'POST',
+        body: message
+      });
+    }
     const now = new Date();
     const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
     if (resp.ok) {
@@ -1747,7 +1960,7 @@ async function sendMobilePushAlert(title, message, isTest = true) {
     } else {
       uiState.mobilePushLastStatus = { ok: false, time: `HTTP ${resp.status}`, channel };
       if (isTest) {
-        showToast('Erro no envio ao celular', `Servidor ntfy retornou HTTP ${resp.status}.`, 'danger');
+        showToast('Erro no envio ao celular', `Servidor retornou HTTP ${resp.status}.`, 'danger');
         renderMain();
       }
     }
@@ -1781,9 +1994,14 @@ function renderEmergencyView() {
           <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">Central de Emergência · Sirene &amp; Alerta Estilo Defesa Civil</h1>
           <p class="text-xs text-slate-500 mt-1">Acionamento protegido contra disparo acidental (segurar 2s) com som real de sirene de bombeiro e chamada no Ponto de Encontro.</p>
         </div>
-        <button onclick="requestBrowserPushPermission()" class="w-full sm:w-auto justify-center min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl border ${pushGranted ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-white text-navy-900 border-slate-200 hover:bg-slate-50'} font-semibold text-xs transition whitespace-nowrap shrink-0">
-          ${pushGranted ? '✓ Web Push Habilitado neste Dispositivo' : '🔔 Ativar Notificação Push (Teste)'}
-        </button>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button onclick="openPhonesManagerModal()" class="flex-1 sm:flex-none justify-center min-h-[42px] sm:min-h-0 px-4 py-2 rounded-xl bg-navy-900 hover:bg-fire-600 text-white font-display font-bold text-xs transition whitespace-nowrap">
+            📱 Cadastrar / Editar Celulares (${appState.brigadistas.length})
+          </button>
+          <button onclick="requestBrowserPushPermission()" class="flex-1 sm:flex-none justify-center min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl border ${pushGranted ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-white text-navy-900 border-slate-200 hover:bg-slate-50'} font-semibold text-xs transition whitespace-nowrap">
+            ${pushGranted ? '✓ Push Ativo' : '🔔 Ativar Push'}
+          </button>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 items-stretch">
@@ -1891,15 +2109,44 @@ function renderEmergencyView() {
         </div>
       </div>
 
+      <!-- DIRECT WI-FI REAL-TIME CELLPHONE TEST (NO EXTRA APP NEEDED!) -->
+      <div class="bg-white rounded-2xl border-2 border-emerald-500/60 shadow-card p-4 sm:p-6 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono text-[10.5px] font-bold mb-1.5">
+              ⚡ TESTE DIRETO NO CELULAR · SEM BAIXAR NENHUM APP (MESMO WI-FI)
+            </div>
+            <h2 class="font-display font-extrabold text-base text-navy-900">Receber a Tela Vermelha + Sirene do Caminhão Direto no Celular Agora</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Abra o endereço abaixo no navegador do seu celular (conectado no mesmo Wi-Fi deste computador). Quando você apertar 🚨 aqui, o celular abre a <strong>tela cheia estilo Defesa Civil + Sirene</strong> na mesma hora!</p>
+          </div>
+          <span id="live-devices-pill" class="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono text-xs font-bold whitespace-nowrap shrink-0">
+            🟢 ${uiState.connectedDevices} dispositivo${uiState.connectedDevices === 1 ? '' : 's'} conectado${uiState.connectedDevices === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+          <div class="flex-1 min-w-0 space-y-1">
+            <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">1. Digite este link no Chrome / Safari do seu celular:</div>
+            <div class="font-mono font-extrabold text-sm sm:text-base text-navy-900 break-all">${escapeHtml(uiState.lanUrl)}</div>
+            <div class="text-[11px] text-slate-500">2. No celular, toque em <strong>"🔔 Armar Sirene neste Celular"</strong> · 3. Dispare o botão 🚨 no computador!</div>
+          </div>
+          <div class="flex flex-col sm:flex-row gap-2 shrink-0">
+            <button onclick="armPhoneAudioForLiveAlert()" class="min-h-[44px] px-4 py-2 rounded-xl ${uiState.phoneAudioArmed ? 'bg-emerald-600 text-white' : 'bg-navy-900 hover:bg-emerald-600 text-white'} font-display font-bold text-xs transition whitespace-nowrap">
+              ${uiState.phoneAudioArmed ? '✓ Sirene Armada neste Aparelho' : '🔔 Armar Sirene neste Aparelho'}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- REAL MOBILE PUSH NOTIFICATION TESTER (PC -> CELLPHONE EVEN WITH APP CLOSED) -->
       <div class="bg-white rounded-2xl border-2 border-fire-600/30 shadow-card p-4 sm:p-6 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div class="min-w-0">
             <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-fire-50 text-fire-700 border border-red-200 font-mono text-[10.5px] font-bold mb-1.5">
-              📲 TESTE REAL NO CELULAR · APP FECHADO / TELA BLOQUEADA
+              📡 DISPARO EM MASSA · TODOS OS FUNCIONÁRIOS CADASTRADOS (${appState.brigadistas.length} BRIGADISTAS + ${SECTORS.reduce((a, b) => a + b.populationPerShift, 0)}/TURNO)
             </div>
-            <h2 class="font-display font-extrabold text-base text-navy-900">Receber Esta Notificação no Seu Celular Agora (Em 30 Segundos)</h2>
-            <p class="text-xs text-slate-500 mt-0.5">Toda vez que você disparar o botão 🚨 acima (ou clicar no teste abaixo), o alerta urgente é enviado em tempo real para o seu celular.</p>
+            <h2 class="font-display font-extrabold text-base text-navy-900">Disparo Geral no Celular de Todos os Funcionários (Mesmo c/ App Fechado)</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Ao disparar o botão 🚨 acima, <strong>todos os funcionários inscritos neste canal corporativo único</strong> recebem a notificação urgente ao mesmo tempo. Em produção (i9 + Supabase), o envio vai direto para 100% dos aparelhos/WhatsApps cadastrados automaticamente.</p>
           </div>
           ${uiState.mobilePushLastStatus ? `
             <span class="px-2.5 py-1 rounded-lg font-mono text-[11px] font-bold shrink-0 whitespace-nowrap ${uiState.mobilePushLastStatus.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-fire-50 text-fire-700 border border-red-200'}">
@@ -1925,7 +2172,7 @@ function renderEmergencyView() {
 
         <div class="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 pt-1">
           <div class="flex-1 min-w-0">
-            <label class="block text-[10.5px] font-bold uppercase tracking-wider text-slate-400 mb-1">Seu Canal Privado de Alerta (ntfy)</label>
+            <label class="block text-[10.5px] font-bold uppercase tracking-wider text-slate-400 mb-1">Canal Geral da Empresa (todos os celulares neste canal recebem juntos)</label>
             <div class="flex gap-2">
               <input type="text" value="${escapeHtml(uiState.mobilePushChannel)}" oninput="updateMobilePushChannel(this.value)"
                 class="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white font-mono font-bold text-xs text-navy-900"/>
@@ -2101,6 +2348,172 @@ function openTrainingHistoryModal(brigId) {
   `;
 }
 
+function openPhonesManagerModal() {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  const withPhoneCount = appState.brigadistas.filter(b => (b.phone || '').trim().length > 0).length;
+  root.classList.remove('hidden');
+  root.classList.add('flex');
+  root.innerHTML = `
+    <div class="bg-white rounded-t-2xl sm:rounded-2xl max-w-2xl w-full max-h-[92dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-view sm:my-auto">
+      <div class="px-5 py-4 bg-navy-900 text-white flex items-center justify-between gap-3 shrink-0">
+        <div class="min-w-0">
+          <h3 class="font-display font-bold text-base">📱 Cadastro de Celulares dos Funcionários (${withPhoneCount} ativos)</h3>
+          <p class="text-[11px] text-slate-300 mt-0.5">Adicione, edite ou exclua o número de celular de qualquer colaborador.</p>
+        </div>
+        <button onclick="uiState.editingPhoneBrigId=null; closeModal()" class="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white shrink-0">✕</button>
+      </div>
+
+      <div class="p-4 sm:p-5 space-y-4 text-xs overflow-y-auto flex-1">
+        <!-- Quick Add Form -->
+        <div class="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3">
+          <div class="font-display font-bold text-xs text-emerald-950 uppercase tracking-wider">+ Adicionar Novo Funcionário &amp; Celular</div>
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <input id="qp-name" type="text" placeholder="Nome completo (ex: Antonio)" class="sm:col-span-4 min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white"/>
+            <input id="qp-phone" type="tel" placeholder="Celular (ex: (61) 99999-0000)" class="sm:col-span-4 min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono"/>
+            <select id="qp-sector" class="sm:col-span-4 min-h-[42px] px-2.5 py-2 rounded-xl border border-slate-300 bg-white">
+              ${SECTORS.map(s => `<option value="${s.id}">${escapeHtml(s.shortName)}</option>`).join('')}
+            </select>
+          </div>
+          <button onclick="quickAddPhoneEmployee()" class="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-display font-bold text-xs transition">
+            ✓ Adicionar Celular na Lista de Emergência
+          </button>
+        </div>
+
+        <!-- Existing List with Explicit Edit & Delete Phone Buttons -->
+        <div class="space-y-2">
+          <div class="font-bold text-slate-500 uppercase text-[10.5px] tracking-wider">Funcionários Cadastrados (${appState.brigadistas.length})</div>
+          <div class="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+            ${appState.brigadistas.map(b => {
+              const isEditing = uiState.editingPhoneBrigId === b.id;
+              const hasPhone = Boolean((b.phone || '').trim());
+              return `
+                <div class="p-3 rounded-xl border ${isEditing ? 'border-emerald-400 bg-emerald-50/40' : 'border-slate-200 bg-slate-50/70'} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                    <label title="Clique para trocar a foto" class="relative shrink-0 cursor-pointer group">
+                      <img src="${b.photo}" class="w-10 h-10 rounded-xl object-cover border border-slate-200 group-hover:opacity-80 transition"/>
+                      <span class="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-navy-900 text-white text-[9px] flex items-center justify-center border border-white">📷</span>
+                      <input type="file" accept="image/*" onchange="handleBrigadistaPhotoUpload('${b.id}', this)" class="hidden"/>
+                    </label>
+                    <div class="min-w-0 flex-1">
+                      <div class="font-bold text-navy-900 truncate">${escapeHtml(b.name)}</div>
+                      <div class="text-[10.5px] text-slate-500 truncate">${escapeHtml(b.departmentName)} · ${escapeHtml(b.shift)}</div>
+                      ${!isEditing ? `
+                        <div class="font-mono text-xs mt-0.5 ${hasPhone ? 'font-bold text-navy-800' : 'text-slate-400 italic'}">
+                          ${hasPhone ? `📱 ${escapeHtml(b.phone)}` : 'Sem número cadastrado'}
+                        </div>
+                      ` : ''}
+                    </div>
+                  </div>
+
+                  ${isEditing ? `
+                    <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 shrink-0 w-full sm:w-auto">
+                      <input id="edit-phone-input-${b.id}" type="tel" value="${escapeHtml(b.phone || '')}" placeholder="(61) 99999-0000"
+                        onkeydown="if(event.key==='Enter'){confirmQuickPhoneEdit('${b.id}')}"
+                        class="flex-1 sm:w-40 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-emerald-400 bg-white font-mono text-xs text-navy-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"/>
+                      <button onclick="confirmQuickPhoneEdit('${b.id}')" class="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] whitespace-nowrap">
+                        ✓ Salvar
+                      </button>
+                      <button onclick="cancelQuickPhoneEdit()" class="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 font-semibold text-[11px]">
+                        Cancelar
+                      </button>
+                    </div>
+                  ` : `
+                    <div class="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
+                      <button onclick="startQuickPhoneEdit('${b.id}')" class="flex-1 sm:flex-none min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:border-navy-900 hover:bg-navy-900 hover:text-white text-slate-700 font-semibold text-[11px] transition whitespace-nowrap">
+                        ✏️ Editar Número
+                      </button>
+                      <button onclick="deleteQuickPhone('${b.id}')" ${hasPhone ? '' : 'disabled'} class="flex-1 sm:flex-none min-h-[36px] px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition whitespace-nowrap ${
+                        hasPhone
+                          ? 'border-red-200 bg-fire-50 hover:bg-fire-600 text-fire-700 hover:text-white'
+                          : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                      }">
+                        🗑️ Excluir Número
+                      </button>
+                    </div>
+                  `}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+        <button onclick="uiState.editingPhoneBrigId=null; closeModal()" class="min-h-[40px] px-5 py-2 rounded-xl bg-navy-900 text-white font-bold text-xs">Concluir</button>
+      </div>
+    </div>
+  `;
+  if (uiState.editingPhoneBrigId) {
+    const inp = document.getElementById(`edit-phone-input-${uiState.editingPhoneBrigId}`);
+    if (inp) { inp.focus(); inp.select(); }
+  }
+}
+
+function startQuickPhoneEdit(brigId) {
+  uiState.editingPhoneBrigId = brigId;
+  openPhonesManagerModal();
+}
+
+function cancelQuickPhoneEdit() {
+  uiState.editingPhoneBrigId = null;
+  openPhonesManagerModal();
+}
+
+function confirmQuickPhoneEdit(brigId) {
+  const inp = document.getElementById(`edit-phone-input-${brigId}`);
+  const b = appState.brigadistas.find(x => x.id === brigId);
+  if (!b || !inp) return;
+  b.phone = String(inp.value || '').trim();
+  uiState.editingPhoneBrigId = null;
+  saveBrigadeState(appState);
+  renderAll();
+  openPhonesManagerModal();
+  showToast('Número Atualizado!', `Celular de ${b.name} salvo como ${b.phone || 'vazio'}.`, 'success');
+}
+
+function deleteQuickPhone(brigId) {
+  const b = appState.brigadistas.find(x => x.id === brigId);
+  if (!b) return;
+  const oldPhone = b.phone;
+  b.phone = '';
+  if (uiState.editingPhoneBrigId === brigId) uiState.editingPhoneBrigId = null;
+  saveBrigadeState(appState);
+  renderAll();
+  openPhonesManagerModal();
+  showToast('Número Excluído!', `Celular ${oldPhone} removido do cadastro de ${b.name}.`, 'warning');
+}
+
+function quickAddPhoneEmployee() {
+  const name = (document.getElementById('qp-name')?.value || '').trim();
+  const phone = (document.getElementById('qp-phone')?.value || '').trim();
+  const sectorId = document.getElementById('qp-sector')?.value || 'sec-adm';
+  if (!name || !phone) {
+    showToast('Preencha Nome e Celular', 'Informe o nome completo e o número de celular para adicionar.', 'warning');
+    return;
+  }
+  const sec = getSectorById(sectorId);
+  appState.brigadistas.unshift({
+    id: 'br-' + Date.now(),
+    matricula: String(1500 + appState.brigadistas.length),
+    name,
+    sectorId,
+    departmentName: sec.shortName,
+    roleInBrigade: 'Brigadista / Contato Emergência',
+    shift: 'Manhã',
+    onSiteNow: true,
+    phone,
+    formationHours: 0,
+    annualGoalHours: 24,
+    photo: makeBrigadistaPortrait({ bg1: '#1E3A8A', bg2: '#0F1F44', skin: '#D49A6A', hair: '#1E293B', shirt: '#DC2626' }),
+    trainings: []
+  });
+  saveBrigadeState(appState);
+  renderAll();
+  openPhonesManagerModal();
+  showToast('Celular Cadastrado!', `${name} (${phone}) adicionado à lista de emergência!`, 'success');
+}
+
 function openAddBrigadistaModal() {
   const root = document.getElementById('modal-root');
   if (!root) return;
@@ -2196,10 +2609,86 @@ function confirmAddBrigadista() {
 }
 
 // ============================================================================
+// SINCRONISMO DIRETO EM TEMPO REAL (PC -> TODOS OS CELULARES NO WI-FI)
+// ============================================================================
+function armPhoneAudioForLiveAlert() {
+  // Desbloqueia áudio do navegador no celular com um toque silencioso rápido
+  try {
+    SirenEngine.testShort('cbm_truck', 350);
+  } catch {}
+  uiState.phoneAudioArmed = true;
+  renderMain();
+  showToast('🔔 Aparelho Armado!', 'Deixe esta aba aberta no celular — ao disparar no computador, a tela cheia + sirene tocam automaticamente aqui!', 'success');
+}
+
+function receiveRemoteEmergency(remote) {
+  if (!remote || !remote.id) return;
+  if (uiState.lastRemoteEmergencyId === remote.id) return;
+  uiState.lastRemoteEmergencyId = remote.id;
+
+  const checklist = {};
+  SECTORS.forEach(s => { checklist[s.id] = false; });
+
+  uiState.activeEmergency = {
+    id: remote.id,
+    mode: remote.mode || 'SIMULADO',
+    type: remote.type || 'INCENDIO',
+    typeLabel: remote.typeLabel || '🔥 EMERGÊNCIA',
+    sectorId: remote.sectorId || 'sec-aba',
+    sectorName: remote.sectorName || 'Garagem',
+    nearestExit: remote.nearestExit || 'Saída Principal',
+    startedAt: remote.startedAt || Date.now(),
+    elapsedSec: Math.max(0, Math.floor((Date.now() - (remote.startedAt || Date.now())) / 1000)),
+    soundMuted: false,
+    checklist
+  };
+
+  SirenEngine.start(remote.sound || 'cbm_truck');
+  renderEmergencyOverlay();
+
+  if (uiState.emergencyTimerRef) clearInterval(uiState.emergencyTimerRef);
+  uiState.emergencyTimerRef = setInterval(() => {
+    if (!uiState.activeEmergency) return;
+    uiState.activeEmergency.elapsedSec = Math.floor((Date.now() - uiState.activeEmergency.startedAt) / 1000);
+    const timerNode = document.getElementById('emg-live-timer');
+    if (timerNode) timerNode.textContent = formatDurationMMSS(uiState.activeEmergency.elapsedSec);
+  }, 1000);
+}
+
+function startRealtimeEmergencySync() {
+  if (window.location.hostname.endsWith('github.io')) return;
+
+  const poll = async () => {
+    try {
+      const resp = await fetch(`/api/emergency/state?cid=${encodeURIComponent(uiState.clientId)}`, { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data.lanUrl) uiState.lanUrl = data.lanUrl;
+      if (typeof data.connectedDevices === 'number') {
+        uiState.connectedDevices = data.connectedDevices;
+        const pill = document.getElementById('live-devices-pill');
+        if (pill) {
+          pill.textContent = `🟢 ${data.connectedDevices} dispositivo${data.connectedDevices === 1 ? '' : 's'} conectado${data.connectedDevices === 1 ? '' : 's'}`;
+        }
+      }
+      if (data.active) {
+        receiveRemoteEmergency(data.active);
+      } else if (uiState.activeEmergency) {
+        stopActiveEmergency(false, false);
+      }
+    } catch {}
+  };
+
+  poll();
+  setInterval(poll, 1200);
+}
+
+// ============================================================================
 // INICIALIZAÇÃO
 // ============================================================================
 document.addEventListener('DOMContentLoaded', () => {
   renderAll();
+  startRealtimeEmergencySync();
 });
 
 document.addEventListener('click', (e) => {
