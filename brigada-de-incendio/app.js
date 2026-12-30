@@ -33,6 +33,19 @@ const uiState = {
   emergencyType: 'INCENDIO', // 'INCENDIO' | 'ABANDONO' | 'APH' | 'VAZAMENTO'
   emergencySectorId: 'sec-aba',
   emergencySound: 'cbm_truck', // 'cbm_truck' | 'q2b_wail' | 'civil_defense'
+  mobilePushChannel: (() => {
+    try {
+      let saved = localStorage.getItem('brigada_push_channel_v1');
+      if (!saved) {
+        saved = 'brigada-planalto-' + Math.floor(1000 + Math.random() * 9000);
+        localStorage.setItem('brigada_push_channel_v1', saved);
+      }
+      return saved;
+    } catch {
+      return 'brigada-planalto-1930';
+    }
+  })(),
+  mobilePushLastStatus: null,
   // Emergência Ativa (Overlay Tela Cheia estilo Defesa Civil)
   activeEmergency: null, // { mode, type, sectorId, startedAt, elapsedSec, soundMuted, checklist: { [sectorId]: bool } }
   emergencyTimerRef: null,
@@ -1500,13 +1513,18 @@ function triggerActiveEmergency() {
   };
 
   // Dispara som real da sirene de bombeiro / Defesa Civil
-  SirenEngine.start(uiState.emergencySound || 'fire');
+  SirenEngine.start(uiState.emergencySound || 'cbm_truck');
+
+  // Dispara notificação real para o celular via canal ntfy (mesmo com tela bloqueada!)
+  const pushTitle = `${uiState.emergencyMode === 'REAL' ? 'ALERTA EXTREMO' : 'SIMULADO'} - BRIGADA EXPRESSO PLANALTO`;
+  const pushMsg = `${uiState.activeEmergency.typeLabel} em ${sec.name}. Siga imediatamente para o Ponto de Encontro pela ${sec.nearestExit}.`;
+  sendMobilePushAlert(pushTitle, pushMsg, false);
 
   // Dispara Web Notification do sistema se autorizada
   if ('Notification' in window && Notification.permission === 'granted') {
     try {
       new Notification(`🚨 ${uiState.emergencyMode === 'REAL' ? 'ALERTA EXTREMO' : 'SIMULADO'} · BRIGADA EXPRESSO PLANALTO`, {
-        body: `${uiState.activeEmergency.typeLabel} em ${sec.name}. Dirija-se imediatamente ao Ponto de Encontro via ${sec.nearestExit}.`,
+        body: pushMsg,
         requireInteraction: true
       });
     } catch {}
@@ -1689,6 +1707,71 @@ function renderEmergencyOverlay() {
   `;
 }
 
+function updateMobilePushChannel(val) {
+  const clean = String(val || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  uiState.mobilePushChannel = clean || 'brigada-planalto-1930';
+  try { localStorage.setItem('brigada_push_channel_v1', uiState.mobilePushChannel); } catch {}
+}
+
+function copyMobilePushChannel() {
+  const ch = uiState.mobilePushChannel;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(ch).then(() => {
+      showToast('Canal Copiado!', `Cole "${ch}" no app ntfy do seu celular (botão +).`, 'success');
+    }).catch(() => {
+      showToast('Canal do Celular', `Digite "${ch}" no app ntfy.`, 'info');
+    });
+  }
+}
+
+async function sendMobilePushAlert(title, message, isTest = true) {
+  const channel = (uiState.mobilePushChannel || '').trim();
+  if (!channel) {
+    showToast('Informe um canal', 'Digite um nome de canal para enviar ao celular.', 'warning');
+    return;
+  }
+  try {
+    const resp = await fetch('https://ntfy.sh', {
+      method: 'POST',
+      body: JSON.stringify({
+        topic: channel,
+        title: title,
+        message: message,
+        priority: 5,
+        tags: ['rotating_light', 'fire_engine']
+      })
+    });
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    if (resp.ok) {
+      uiState.mobilePushLastStatus = { ok: true, time: hhmm, channel };
+      if (isTest) {
+        showToast('📲 Alerta Enviado ao Celular!', `Disparado em prioridade URGENTE para o canal "${channel}" às ${hhmm}.`, 'success');
+        renderMain();
+      }
+    } else {
+      uiState.mobilePushLastStatus = { ok: false, time: hhmm, channel };
+      if (isTest) {
+        showToast('Erro no envio ao celular', `Servidor ntfy retornou HTTP ${resp.status}.`, 'danger');
+        renderMain();
+      }
+    }
+  } catch (err) {
+    uiState.mobilePushLastStatus = { ok: false, time: 'erro', channel };
+    if (isTest) {
+      showToast('Sem conexão para Push', 'Verifique se este computador tem acesso à internet para enviar ao celular.', 'warning');
+      renderMain();
+    }
+  }
+}
+
+function triggerTestMobilePush() {
+  const sec = getSectorById(uiState.emergencySectorId);
+  const title = 'TESTE DE ALERTA - BRIGADA EXPRESSO PLANALTO';
+  const msg = `🚒 Teste de notificação urgente (estilo Defesa Civil) disparado do painel! Setor selecionado: ${sec.name}. Saída: ${sec.nearestExit}.`;
+  sendMobilePushAlert(title, msg, true);
+}
+
 function renderEmergencyView() {
   const circumference = 2 * Math.PI * 56;
   const isReal = uiState.emergencyMode === 'REAL';
@@ -1810,6 +1893,55 @@ function renderEmergencyView() {
               Abrir Tela Cheia Estilo Defesa Civil (1 clique p/ demonstração) →
             </button>
           </div>
+        </div>
+      </div>
+
+      <!-- REAL MOBILE PUSH NOTIFICATION TESTER (PC -> CELLPHONE EVEN WITH APP CLOSED) -->
+      <div class="bg-white rounded-2xl border-2 border-fire-600/30 shadow-card p-4 sm:p-6 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-fire-50 text-fire-700 border border-red-200 font-mono text-[10.5px] font-bold mb-1.5">
+              📲 TESTE REAL NO CELULAR · APP FECHADO / TELA BLOQUEADA
+            </div>
+            <h2 class="font-display font-extrabold text-base text-navy-900">Receber Esta Notificação no Seu Celular Agora (Em 30 Segundos)</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Toda vez que você disparar o botão 🚨 acima (ou clicar no teste abaixo), o alerta urgente é enviado em tempo real para o seu celular.</p>
+          </div>
+          ${uiState.mobilePushLastStatus ? `
+            <span class="px-2.5 py-1 rounded-lg font-mono text-[11px] font-bold shrink-0 whitespace-nowrap ${uiState.mobilePushLastStatus.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-fire-50 text-fire-700 border border-red-200'}">
+              ${uiState.mobilePushLastStatus.ok ? `✓ Enviado às ${uiState.mobilePushLastStatus.time}` : '⚠ Falha no envio'}
+            </span>
+          ` : ''}
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <div class="font-display font-bold text-navy-900">Passo 1 · Instalar app grátis</div>
+            <p class="text-slate-600 mt-1 leading-relaxed">No seu celular (Android ou iPhone), instale o app gratuito <strong>ntfy</strong> na Play Store ou App Store (não precisa criar conta).</p>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <div class="font-display font-bold text-navy-900">Passo 2 · Inscrever no canal</div>
+            <p class="text-slate-600 mt-1 leading-relaxed">Abra o <strong>ntfy</strong>, toque em <strong>+</strong> e digite exatamente o nome do canal ao lado. <em>(No Android, ative "Prioridade Máxima" nas permissões do ntfy.)</em></p>
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <div class="font-display font-bold text-navy-900">Passo 3 · Disparar alerta</div>
+            <p class="text-slate-600 mt-1 leading-relaxed">Clique em <strong>Enviar Teste</strong> abaixo ou segure o botão <strong>🚨 SEGURE 2s</strong> acima — a notificação urgente chega na hora no celular!</p>
+          </div>
+        </div>
+
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 pt-1">
+          <div class="flex-1 min-w-0">
+            <label class="block text-[10.5px] font-bold uppercase tracking-wider text-slate-400 mb-1">Seu Canal Privado de Alerta (ntfy)</label>
+            <div class="flex gap-2">
+              <input type="text" value="${escapeHtml(uiState.mobilePushChannel)}" oninput="updateMobilePushChannel(this.value)"
+                class="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white font-mono font-bold text-xs text-navy-900"/>
+              <button onclick="copyMobilePushChannel()" class="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs whitespace-nowrap shrink-0">
+                📋 Copiar
+              </button>
+            </div>
+          </div>
+          <button onclick="triggerTestMobilePush()" class="min-h-[44px] px-5 py-2.5 rounded-xl bg-fire-600 hover:bg-fire-500 text-white font-display font-extrabold text-xs uppercase tracking-wide shadow-fireGlow transition whitespace-nowrap shrink-0">
+            📲 Enviar Teste p/ Meu Celular Agora
+          </button>
         </div>
       </div>
 
