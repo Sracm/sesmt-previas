@@ -29,7 +29,7 @@ const uiState = {
   deliveryEmpId: null,
   deliveryItems: {}, // { [code]: { selected, qty, deliveredAt, expiresAt, motivo, size, lifeDays, isPremature, ivucPercent } }
   deliveryDdsChecked: false,
-  deliveryFaceMode: 'sim', // 'sim' | 'cam'
+  deliveryFaceMode: 'cam', // 'cam' (padrão real!) | 'sim'
   deliveryScanning: false,
   deliveryScanStage: 0,
   deliveryScanProgress: 0,
@@ -154,13 +154,15 @@ async function handleFaceIdPhotoUpload(inputEl) {
   if (!file) return;
   try {
     const dataUrl = await resizeImageFileToSquareDataUrl(file, 256);
+    stopWebcamStream();
+    uiState.webcamError = null;
     uiState.faceCapturedPhoto = dataUrl;
     const emp = appState.employees.find(e => e.id === uiState.deliveryEmpId);
     if (emp && emp.facePhoto) {
       uiState.faceForceUpdatePhoto = true;
     }
     renderMain();
-    showToast('Foto Facial Pronta!', 'Clique em "Iniciar Leitura Face ID" para validar e cadastrar a foto na ficha do colaborador.', 'info');
+    showToast('Foto Facial Capturada!', 'Confira no círculo e toque no botão verde para validar o Face ID e salvar na ficha.', 'success');
   } catch (_) {
     showToast('Erro ao carregar foto', 'Escolha um arquivo de imagem válido (JPG, PNG ou WebP).', 'danger');
   }
@@ -372,13 +374,15 @@ function startNewDelivery(preEmpId = null, preEpiCode = null, preMotivo = null) 
   uiState.view = 'delivery';
   uiState.deliveryEmpSearch = '';
   uiState.deliveryDdsChecked = false;
-  uiState.deliveryFaceMode = 'sim';
+  uiState.deliveryFaceMode = 'cam';
   uiState.deliveryScanning = false;
   uiState.deliveryScanStage = 0;
   uiState.deliveryScanProgress = 0;
   uiState.deliveryCompletedId = null;
   uiState.deliveryResultTab = 'termo';
   uiState.webcamError = null;
+  uiState.faceCapturedPhoto = null;
+  uiState.faceForceUpdatePhoto = false;
 
   if (preEmpId) {
     uiState.deliveryEmpId = preEmpId;
@@ -1147,8 +1151,12 @@ function goDeliveryStep(step) {
   uiState.deliveryScanning = false;
   uiState.deliveryScanStage = 0;
   uiState.deliveryScanProgress = 0;
+  uiState.webcamError = null;
   renderMain();
   window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (step === 3 && uiState.deliveryFaceMode === 'cam' && !uiState.faceCapturedPhoto) {
+    startWebcamFeed();
+  }
 }
 
 function setDeliveryFaceMode(mode) {
@@ -1159,6 +1167,7 @@ function setDeliveryFaceMode(mode) {
   uiState.deliveryScanProgress = 0;
   clearScanTimers();
   if (mode === 'cam') {
+    uiState.faceCapturedPhoto = null;
     renderMain();
     startWebcamFeed();
   } else {
@@ -1170,6 +1179,7 @@ function setDeliveryFaceMode(mode) {
 function toggleWebcamFacing() {
   uiState.webcamFacingMode = uiState.webcamFacingMode === 'user' ? 'environment' : 'user';
   if (uiState.deliveryFaceMode === 'cam') {
+    uiState.faceCapturedPhoto = null;
     renderMain();
     startWebcamFeed();
   }
@@ -1180,54 +1190,83 @@ async function startWebcamFeed() {
   uiState.webcamError = null;
   uiState.webcamReady = false;
   uiState.faceCapturedDigest = null;
+  uiState.faceDetectedFrames = 0;
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    uiState.webcamError = 'Este navegador não liberou a API de câmera neste endereço. Use http://127.0.0.1:8787/ ou valide no modo Face ID Instantâneo.';
+    const isSecure = window.isSecureContext || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    uiState.webcamError = isSecure
+      ? 'Este navegador interno (ex.: WhatsApp) restringiu a câmera ao vivo. Toque em "📸 Abrir Câmera do Celular" abaixo para tirar a foto do rosto e concluir o Face ID normalmente.'
+      : 'Para abrir a câmera ao vivo no celular, acesse pelo link HTTPS seguro ou toque em "📸 Abrir Câmera do Celular" abaixo.';
     renderMain();
     return;
   }
 
   let stream = null;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: uiState.webcamFacingMode }, width: { ideal: 640 }, height: { ideal: 480 } },
-      audio: false
-    });
-  } catch (err1) {
+  const attempts = [
+    { video: { facingMode: { ideal: uiState.webcamFacingMode }, width: { ideal: 720 }, height: { ideal: 720 } }, audio: false },
+    { video: { facingMode: uiState.webcamFacingMode }, audio: false },
+    { video: true, audio: false }
+  ];
+
+  let lastErr = null;
+  for (const constraints of attempts) {
     try {
-      // Fallback universal para webcams USB/notebook que rejeitam facingMode
-      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-    } catch (err2) {
-      const name = err2 && err2.name ? err2.name : '';
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        uiState.webcamError = 'Permissão de câmera bloqueada pelo navegador. Clique no ícone de câmera/cadeado na barra de endereço para permitir e tente novamente (ou use o modo Face ID Instantâneo).';
-      } else if (name === 'NotReadableError') {
-        uiState.webcamError = 'A câmera está em uso por outro aplicativo (ex.: Teams, Zoom ou WhatsApp). Feche o outro app ou use o modo Face ID Instantâneo.';
-      } else {
-        uiState.webcamError = 'Nenhuma webcam foi detectada neste computador. Conecte uma câmera ou use o modo Face ID Instantâneo.';
-      }
-      renderMain();
-      return;
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (stream) break;
+    } catch (err) {
+      lastErr = err;
     }
+  }
+
+  if (!stream) {
+    const name = lastErr && lastErr.name ? lastErr.name : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      uiState.webcamError = 'Permissão de câmera negada pelo navegador. Libere a câmera nas configurações do navegador ou toque em "📸 Abrir Câmera do Celular" abaixo.';
+    } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+      uiState.webcamError = 'A câmera está ocupada por outro aplicativo. Feche o outro app ou toque em "📸 Abrir Câmera do Celular" abaixo.';
+    } else {
+      uiState.webcamError = 'Não foi possível abrir o vídeo ao vivo neste dispositivo. Toque em "📸 Abrir Câmera do Celular" abaixo ou use o modo Demo.';
+    }
+    renderMain();
+    return;
+  }
+
+  // Se o usuário já saiu do Passo 3 enquanto aguardava permissão, encerra o stream
+  if (uiState.view !== 'delivery' || uiState.deliveryStep !== 3 || uiState.deliveryFaceMode !== 'cam') {
+    stream.getTracks().forEach(t => t.stop());
+    return;
   }
 
   uiState.webcamStream = stream;
   uiState.webcamError = null;
   const videoEl = document.getElementById('faceid-webcam-video');
   if (videoEl) {
+    videoEl.muted = true;
+    videoEl.autoplay = true;
+    videoEl.playsInline = true;
+    videoEl.setAttribute('muted', '');
+    videoEl.setAttribute('autoplay', '');
+    videoEl.setAttribute('playsinline', 'true');
+    videoEl.setAttribute('webkit-playsinline', 'true');
     videoEl.srcObject = stream;
-    videoEl.onloadedmetadata = async () => {
+
+    const onVideoActive = async () => {
       try { await videoEl.play(); } catch (_) {}
-      uiState.webcamReady = true;
-      updateFaceDetectorHUD('READY', 'Câmera ativa · Posicione o rosto no centro do círculo para leitura automática...');
-      startFaceDetectionLoop();
+      if (uiState.webcamReady) return;
+      if (videoEl.videoWidth > 0 || videoEl.readyState >= 2) {
+        uiState.webcamReady = true;
+        updateFaceDetectorHUD('READY', 'Câmera ativa · Centralize o rosto no círculo para leitura automática');
+        const btnTxt = document.getElementById('faceid-trigger-text');
+        if (btnTxt) btnTxt.textContent = 'Capturar & Validar Face ID Agora';
+        startFaceDetectionLoop();
+      }
     };
+
+    videoEl.onloadedmetadata = onVideoActive;
+    videoEl.oncanplay = onVideoActive;
     try { await videoEl.play(); } catch (_) {}
-    if (videoEl.readyState >= 2 && !uiState.webcamReady) {
-      uiState.webcamReady = true;
-      updateFaceDetectorHUD('READY', 'Câmera ativa · Posicione o rosto no centro do círculo para leitura automática...');
-      startFaceDetectionLoop();
-    }
+    onVideoActive();
+    setTimeout(onVideoActive, 450);
   }
 }
 
@@ -1312,10 +1351,10 @@ function analyzeWebcamFaceFrame(videoEl) {
         motionDiff += Math.abs(luma - uiState.facePrevFrameLuma[pIdx]);
       }
 
-      // Modelo YCbCr robusto para múltiplos tons de pele sob iluminação de escritório/garagem
+      // Modelo YCbCr ampliado para múltiplos tons de pele + contraluz de janela/garagem
       const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
       const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-      if (luma > 35 && cb >= 75 && cb <= 132 && cr >= 130 && cr <= 180) {
+      if (luma > 16 && cb >= 68 && cb <= 142 && cr >= 124 && cr <= 188) {
         skinPixels++;
       }
     }
@@ -1328,9 +1367,9 @@ function analyzeWebcamFaceFrame(videoEl) {
   const skinRatio = skinPixels / Math.max(1, centerPixels);
   const avgMotion = motionDiff / Math.max(1, centerPixels);
 
-  const isDark = meanLuma < 26;
-  const hasFaceFeatures = !isDark && stdDev > 14 && skinRatio >= 0.14;
-  const hasLiveness = avgMotion > 0.35;
+  const isDark = meanLuma < 12;
+  const hasFaceFeatures = !isDark && stdDev > 9 && skinRatio >= 0.08;
+  const hasLiveness = avgMotion > 0.20;
 
   return {
     detected: hasFaceFeatures,
@@ -1376,17 +1415,18 @@ function startFaceDetectionLoop() {
 
     if (detected) {
       uiState.faceDetectedFrames += 1;
-      updateFaceDetectorHUD('DETECTED', `✓ Rosto enquadrado (${Math.min(100, uiState.faceDetectedFrames * 34)}%) · Liveness ativo!`);
-      // Após 3 leituras consecutivas (~750ms) inicia o Face ID automaticamente
-      if (uiState.faceDetectedFrames >= 3) {
+      const pct = Math.min(100, Math.round((uiState.faceDetectedFrames / 6) * 100));
+      updateFaceDetectorHUD('DETECTED', `✓ Rosto enquadrado (${pct}%) · Mantenha firme...`);
+      // Após 6 leituras estáveis (~1,6s) inicia o Face ID automaticamente sem disparo acidental
+      if (uiState.faceDetectedFrames >= 6) {
         stopFaceDetectionLoop();
         runBiometricFaceScan();
       }
     } else {
       uiState.faceDetectedFrames = Math.max(0, uiState.faceDetectedFrames - 1);
-      updateFaceDetectorHUD('WAIT', 'Posicione o rosto no centro do círculo...');
+      updateFaceDetectorHUD('WAIT', 'Centralize o rosto no círculo (ou toque no botão verde)');
     }
-  }, 260);
+  }, 270);
 }
 
 async function captureFrameRealHash(fallbackSeed) {
@@ -1412,8 +1452,9 @@ async function captureFrameRealHash(fallbackSeed) {
 
 function runBiometricFaceScan() {
   if (uiState.deliveryScanning) return;
-  if (uiState.deliveryFaceMode === 'cam' && !uiState.webcamStream) {
-    showToast('Câmera não iniciada', 'Aguarde a câmera abrir ou clique em "Face ID Instantâneo".', 'warning');
+  // Se estiver no modo Câmera Real sem vídeo aberto E sem foto tirada, abre a câmera diretamente no toque do usuário!
+  if (uiState.deliveryFaceMode === 'cam' && !uiState.webcamStream && !uiState.faceCapturedPhoto) {
+    startWebcamFeed();
     return;
   }
 
@@ -2006,12 +2047,12 @@ function renderDeliveryView() {
                 <span class="font-mono text-[11px] sm:text-xs uppercase tracking-wider text-emerald-300 font-semibold">Módulo Face ID · Liveness 3D</span>
               </div>
               <div class="grid grid-cols-2 sm:inline-flex items-center gap-1 rounded-xl bg-white/[0.07] p-1 border border-white/10 w-full sm:w-auto">
-                <button onclick="setDeliveryFaceMode('sim')" class="px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center whitespace-nowrap ${
-                  uiState.deliveryFaceMode === 'sim' ? 'bg-emerald-500 text-navy-950' : 'text-slate-300 hover:text-white'
-                }">Face ID Instantâneo</button>
                 <button onclick="setDeliveryFaceMode('cam')" class="px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center whitespace-nowrap ${
-                  uiState.deliveryFaceMode === 'cam' ? 'bg-cyan-400 text-navy-950' : 'text-slate-300 hover:text-white'
-                }">Usar Câmera Real</button>
+                  uiState.deliveryFaceMode === 'cam' ? 'bg-emerald-400 text-navy-950 font-bold' : 'text-slate-300 hover:text-white'
+                }">📷 Câmera Real</button>
+                <button onclick="setDeliveryFaceMode('sim')" class="px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition text-center whitespace-nowrap ${
+                  uiState.deliveryFaceMode === 'sim' ? 'bg-cyan-400 text-navy-950 font-bold' : 'text-slate-300 hover:text-white'
+                }">⚡ Demo (Sem Câmera)</button>
                 ${uiState.deliveryFaceMode === 'cam' ? `
                   <button onclick="toggleWebcamFacing()" title="Alternar câmera frontal/traseira" class="col-span-2 sm:col-span-1 px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold bg-white/10 hover:bg-white/20 text-cyan-200 transition text-center whitespace-nowrap">
                     🔄 ${uiState.webcamFacingMode === 'user' ? 'Frontal' : 'Traseira'}
@@ -2075,9 +2116,9 @@ function renderDeliveryView() {
 
                 <!-- Inner Biometric Viewport -->
                 <div id="faceid-viewport" class="relative w-36 h-36 min-[380px]:w-44 min-[380px]:h-44 sm:w-48 sm:h-48 rounded-full overflow-hidden bg-navy-950/90 border-2 ${uiState.deliveryScanning ? 'border-emerald-400 shadow-glowEmerald' : 'border-cyan-400/50'} flex items-center justify-center transition-colors duration-300">
-                  ${uiState.deliveryFaceMode === 'cam' ? `
-                    <video id="faceid-webcam-video" autoplay playsinline muted class="w-full h-full object-cover ${uiState.webcamFacingMode === 'user' ? 'scale-x-[-1]' : ''}"></video>
-                    <span id="faceid-cam-badge" class="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-navy-950/80 border border-emerald-400/40 text-[9.5px] font-mono text-emerald-300 whitespace-nowrap z-20">● INICIANDO CÂMERA</span>
+                  ${uiState.deliveryFaceMode === 'cam' && !uiState.faceCapturedPhoto ? `
+                    <video id="faceid-webcam-video" autoplay playsinline webkit-playsinline muted class="w-full h-full object-cover ${uiState.webcamFacingMode === 'user' ? 'scale-x-[-1]' : ''}"></video>
+                    <span id="faceid-cam-badge" class="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-navy-950/80 border border-emerald-400/40 text-[9.5px] font-mono text-emerald-300 whitespace-nowrap z-20">${uiState.webcamReady ? '● CÂMERA ATIVA' : '● ABRINDO CÂMERA...'}</span>
                   ` : (uiState.faceCapturedPhoto || emp.facePhoto) ? `
                     <div class="w-full h-full relative">
                       <img src="${uiState.faceCapturedPhoto || emp.facePhoto}" alt="${escapeHtml(emp.name)}" class="w-full h-full object-cover" />
@@ -2118,16 +2159,23 @@ function renderDeliveryView() {
                 </div>
               </div>
 
-              <!-- Webcam fallback error -->
+              <!-- Webcam fallback error (with 1-tap Native Mobile Camera fallback!) -->
               ${uiState.webcamError ? `
-                <div class="mt-4 max-w-md rounded-xl bg-amber-500/15 border border-amber-400/35 px-4 py-3 text-xs text-amber-200 text-center space-y-2">
-                  <div>${escapeHtml(uiState.webcamError)}</div>
-                  <button onclick="setDeliveryFaceMode('sim')" class="px-3 py-1 rounded-lg bg-emerald-500 text-navy-950 font-bold text-[11px] hover:bg-emerald-400 transition">Usar Face ID Instantâneo (Demo)</button>
+                <div class="mt-4 max-w-md rounded-xl bg-amber-500/15 border border-amber-400/40 px-4 py-3 text-xs text-amber-100 text-center space-y-2.5">
+                  <div class="leading-relaxed">${escapeHtml(uiState.webcamError)}</div>
+                  <div class="flex flex-wrap items-center justify-center gap-2">
+                    <label class="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-navy-950 font-extrabold text-xs shadow transition">
+                      <span>📸 Abrir Câmera do Celular</span>
+                      <input type="file" accept="image/*" capture="user" onchange="handleFaceIdPhotoUpload(this)" class="hidden" />
+                    </label>
+                    <button onclick="startWebcamFeed()" class="px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold text-xs transition">🔄 Tentar Câmera ao Vivo</button>
+                    <button onclick="setDeliveryFaceMode('sim')" class="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs transition">⚡ Modo Demo</button>
+                  </div>
                 </div>
               ` : ''}
 
               <!-- Live Telemetry Status -->
-              <div class="mt-5 w-full max-w-md text-center">
+              <div class="mt-4 w-full max-w-md text-center">
                 <div id="faceid-telemetry-scan" class="space-y-2 ${uiState.deliveryScanning ? '' : 'hidden'}">
                   <div class="flex items-center justify-between text-xs font-mono text-emerald-300">
                     <span id="faceid-stage-text">1/4 · Liveness 3D — Detecção de presença ativa...</span>
@@ -2138,14 +2186,20 @@ function renderDeliveryView() {
                   </div>
                 </div>
                 <div id="faceid-telemetry-idle" class="${uiState.deliveryScanning ? 'hidden' : ''}">
-                  <div id="faceid-live-status" class="text-sm font-display font-bold text-white">${uiState.deliveryFaceMode === 'cam' ? 'Iniciando leitura facial pela câmera...' : `Aponte o dispositivo para ${escapeHtml(emp.name)}`}</div>
+                  <div id="faceid-live-status" class="text-sm font-display font-bold text-white">${
+                    uiState.faceCapturedPhoto
+                      ? `✓ Foto de ${escapeHtml(emp.name)} pronta para validação Face ID!`
+                      : uiState.deliveryFaceMode === 'cam'
+                        ? (uiState.webcamReady ? 'Câmera ativa · Centralize o rosto no círculo' : 'Abrindo câmera para leitura facial...')
+                        : `Modo Demo · ${escapeHtml(emp.name)}`
+                  }</div>
                   <div id="faceid-live-sub" class="text-xs text-slate-400 mt-1">Validação biométrica vinculada à matrícula ${emp.matricula} com prova de vida (Liveness).</div>
                 </div>
               </div>
             </div>
 
             <!-- Action Trigger -->
-            <div class="w-full max-w-md z-10">
+            <div class="w-full max-w-md z-10 space-y-2">
               <button id="faceid-trigger-btn" onclick="runBiometricFaceScan()" ${uiState.deliveryScanning ? 'disabled' : ''}
                 class="w-full py-3.5 px-6 rounded-xl font-display font-extrabold text-sm tracking-wide uppercase flex items-center justify-center gap-2.5 transition ${
                   uiState.deliveryScanning
@@ -2153,7 +2207,15 @@ function renderDeliveryView() {
                     : 'bg-gradient-to-r from-emerald-400 via-emerald-500 to-cyan-400 hover:from-emerald-300 hover:to-cyan-300 text-navy-950 shadow-glowEmerald active:scale-[0.99]'
                 }">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 3.75H6A2.25 2.25 0 003.75 6v1.5M16.5 3.75H18A2.25 2.25 0 0120.25 6v1.5m0 9V18A2.25 2.25 0 0118 20.25h-1.5m-9 0H6A2.25 2.25 0 013.75 18v-1.5M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
-                <span id="faceid-trigger-text">${uiState.deliveryScanning ? 'Validando Biometria Facial...' : (uiState.deliveryFaceMode === 'cam' ? 'Capturar & Validar Face ID Agora' : 'Iniciar Leitura Face ID')}</span>
+                <span id="faceid-trigger-text">${
+                  uiState.deliveryScanning
+                    ? 'Validando Biometria Facial...'
+                    : uiState.faceCapturedPhoto
+                      ? 'Validar Face ID & Cadastrar Foto'
+                      : uiState.deliveryFaceMode === 'cam'
+                        ? (uiState.webcamStream ? 'Capturar & Validar Face ID Agora' : 'Ativar Câmera para Face ID')
+                        : 'Simular Leitura Face ID (Demo)'
+                }</span>
               </button>
               <div class="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10.5px] font-mono text-slate-400">
                 <span>🔒 LGPD Art. 11</span>
