@@ -32,7 +32,7 @@ const uiState = {
   emergencyMode: 'SIMULADO', // 'REAL' | 'SIMULADO'
   emergencyType: 'INCENDIO', // 'INCENDIO' | 'ABANDONO' | 'APH' | 'VAZAMENTO'
   emergencySectorId: 'sec-aba',
-  emergencySound: 'fire', // 'fire' | 'civil_defense'
+  emergencySound: 'cbm_truck', // 'cbm_truck' | 'q2b_wail' | 'civil_defense'
   // Emergência Ativa (Overlay Tela Cheia estilo Defesa Civil)
   activeEmergency: null, // { mode, type, sectorId, startedAt, elapsedSec, soundMuted, checklist: { [sectorId]: bool } }
   emergencyTimerRef: null,
@@ -96,8 +96,8 @@ function testQuickSirenToast() {
     SirenEngine.stop();
     showToast('Sirene Silenciada', 'Áudio de teste interrompido.', 'info');
   } else {
-    SirenEngine.testShort(uiState.emergencySound || 'fire', 2800);
-    showToast('🔊 Teste de Sirene de Bombeiro (3s)', 'Áudio sintetizado via Web Audio API — funciona até offline.', 'danger');
+    SirenEngine.testShort(uiState.emergencySound || 'cbm_truck', 4200);
+    showToast('🚒 Sirene Caminhão do Corpo de Bombeiros (4s)', 'Bitonal clássica + buzina pneumática de caminhão — 100% offline.', 'danger');
   }
 }
 
@@ -1758,8 +1758,9 @@ function renderEmergencyView() {
             <div>
               <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">4. Toque Sonoro de Alerta</label>
               <select onchange="setEmergencyField('emergencySound', this.value)" class="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-navy-900">
-                <option value="fire" ${uiState.emergencySound === 'fire' ? 'selected' : ''}>🚒 Sirene de Bombeiro (Contínua)</option>
-                <option value="civil_defense" ${uiState.emergencySound === 'civil_defense' ? 'selected' : ''}>📢 Tom Defesa Civil + Sirene</option>
+                <option value="cbm_truck" ${uiState.emergencySound === 'cbm_truck' ? 'selected' : ''}>🚒 Caminhão Corpo de Bombeiros (Bitonal + Buzina)</option>
+                <option value="q2b_wail" ${uiState.emergencySound === 'q2b_wail' ? 'selected' : ''}>🚒 Caminhão Bombeiros Q2B (Giro + Buzina)</option>
+                <option value="civil_defense" ${uiState.emergencySound === 'civil_defense' ? 'selected' : ''}>📢 Alerta Defesa Civil + Caminhão Bombeiros</option>
               </select>
             </div>
           </div>
@@ -1803,7 +1804,7 @@ function renderEmergencyView() {
 
           <div class="w-full space-y-2">
             <button onclick="testQuickSirenToast()" class="w-full min-h-[42px] px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-bold transition">
-              🔊 Ouvir Teste Curto de Sirene (3s)
+              🚒 Ouvir Sirene do Caminhão Bombeiros (4s)
             </button>
             <button onclick="triggerActiveEmergency()" class="w-full min-h-[40px] px-4 py-2 rounded-xl bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white text-[11px] font-semibold transition">
               Abrir Tela Cheia Estilo Defesa Civil (1 clique p/ demonstração) →
