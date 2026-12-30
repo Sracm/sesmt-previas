@@ -1731,15 +1731,10 @@ async function sendMobilePushAlert(title, message, isTest = true) {
     return;
   }
   try {
-    const resp = await fetch('https://ntfy.sh', {
+    const url = `https://ntfy.sh/${encodeURIComponent(channel)}?title=${encodeURIComponent(title)}&priority=urgent&tags=rotating_light,fire_engine`;
+    const resp = await fetch(url, {
       method: 'POST',
-      body: JSON.stringify({
-        topic: channel,
-        title: title,
-        message: message,
-        priority: 5,
-        tags: ['rotating_light', 'fire_engine']
-      })
+      body: message
     });
     const now = new Date();
     const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
@@ -1750,14 +1745,14 @@ async function sendMobilePushAlert(title, message, isTest = true) {
         renderMain();
       }
     } else {
-      uiState.mobilePushLastStatus = { ok: false, time: hhmm, channel };
+      uiState.mobilePushLastStatus = { ok: false, time: `HTTP ${resp.status}`, channel };
       if (isTest) {
         showToast('Erro no envio ao celular', `Servidor ntfy retornou HTTP ${resp.status}.`, 'danger');
         renderMain();
       }
     }
   } catch (err) {
-    uiState.mobilePushLastStatus = { ok: false, time: 'erro', channel };
+    uiState.mobilePushLastStatus = { ok: false, time: 'sem rede', channel };
     if (isTest) {
       showToast('Sem conexão para Push', 'Verifique se este computador tem acesso à internet para enviar ao celular.', 'warning');
       renderMain();
@@ -1920,7 +1915,7 @@ function renderEmergencyView() {
           </div>
           <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
             <div class="font-display font-bold text-navy-900">Passo 2 · Inscrever no canal</div>
-            <p class="text-slate-600 mt-1 leading-relaxed">Abra o <strong>ntfy</strong>, toque em <strong>+</strong> e digite exatamente o nome do canal ao lado. <em>(No Android, ative "Prioridade Máxima" nas permissões do ntfy.)</em></p>
+            <p class="text-slate-600 mt-1 leading-relaxed">Abra o <strong>ntfy</strong>, toque em <strong>+</strong> e digite exatamente o nome do canal abaixo. <em>(No Android, ative "Prioridade Máxima" nas permissões do ntfy.)</em></p>
           </div>
           <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
             <div class="font-display font-bold text-navy-900">Passo 3 · Disparar alerta</div>
