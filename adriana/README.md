@@ -1,23 +1,26 @@
 # App Adriana — Gestão de EPIs & Face ID · Expresso Planalto (SESMT)
 
-Aplicativo web responsivo (mobile-first) para controle completo de **Equipamentos de Proteção Individual (EPIs — NR-06)** com assinatura biométrica por **Face ID**, histórico imutável de trocas de cargo e integração planejada com a plataforma **i9 CRM (Supabase)** e WhatsApp.
+Aplicativo web responsivo (mobile-first) para controle completo de **Equipamentos de Proteção Individual (EPIs — NR-06)** com assinatura biométrica por **Face ID**, cadastro automático da foto do colaborador no primeiro Face ID, envio direto do **Termo de Responsabilidade NR-06 via WhatsApp Web / WhatsApp**, histórico imutável de trocas de cargo e integração planejada com a plataforma **i9 CRM (Supabase)**.
 
 ## Principais Recursos
-- **Safety Analytics (Visão Diretoria):** KPIs executivos de conformidade, cobertura por departamento, equipamentos entregues e alertas de vencimento em 30 dias (destaque visual piscando em vermelho com fundo branco).
-- **Entrega com Face ID:** Fluxo operacional do Técnico em Segurança do Trabalho (TST) com leitura facial real via câmera (e modo fallback), vinculação automática de EPIs permitidos pelo cargo e geração de Termo de Entrega pronto para envio por e-mail e WhatsApp.
-- **Colaboradores & Troca de Cargo:** Ficha individual completa mantendo 100% do histórico de EPIs entregues mesmo após mudança de função/setor.
-- **Matriz por Cargo & Catálogo NR-06:** Controle de CA, validade, data de entrega, código do equipamento e identificação imediata de itens a vencer em até 30 dias.
-- **Guia de Integração i9 (Supabase) & Go-Live:** Roteiro passo a passo para integração direta com banco Supabase, disparos via WhatsApp e publicação online corporativa.
-- **Menu Lateral Retrátil:** Barra esquerda expansível ao passar o mouse (desktop) e navegação inferior dedicada no celular.
+- **Safety Analytics (Visão Diretoria):** KPIs executivos de conformidade, cobertura por departamento, equipamentos entregues e alertas de vencimento em 30 dias (destaque piscando em vermelho com fundo branco).
+- **Entrega com Face ID & Cadastro Automático de Foto:**
+  - Câmera real aberta automaticamente no celular (Android/iPhone) e desktop, com troca Frontal/Traseira e plano B para câmera nativa.
+  - **1º Face ID cadastra a foto do colaborador automaticamente** na ficha e a exibe em todo o aplicativo e no Selo Biométrico do Termo NR-06.
+  - Liberação restrita aos EPIs autorizados pela Matriz NR-06 do cargo.
+- **Termo Digital NR-06 & Envio Direto no WhatsApp:**
+  - Botão **💬 Enviar Termo via WhatsApp** (abre direto no **WhatsApp Web** no PC e no app WhatsApp no celular) com o texto completo das 3 cláusulas legais (NR-06 / CLT Art. 158 / LGPD), protocolo, C.A., validade e selo SHA-256.
+  - Edição rápida de WhatsApp e E-mail do colaborador direto na ficha ou no rodapé do Termo.
+- **Colaboradores & Troca de Cargo Imutável:** Histórico completo preservado mesmo após promoção ou transferência de setor.
+- **Matriz por Cargo & Catálogo NR-06:** Controle de C.A., validade, data de entrega e alertas de ≤30 dias.
+- **Guia de Integração i9 (Supabase) & Go-Live:** Roteiro passo a passo para banco Supabase, WhatsApp e publicação corporativa.
+- **Menu Lateral Retrátil:** Expansível ao passar o mouse no desktop e barra adaptativa no celular.
 
 ## Estrutura do Projeto
-- `index.html` — Estrutura responsiva e estilização (Tailwind CSS)
-- `app-data.js` — Catálogo NR-06, cargos, colaboradores e entregas demonstrativas
-- `app.js` — Lógica completa da aplicação, Face ID, alertas e integração
+- `index.html` — Interface responsiva e estilização
+- `app-data.js` — Catálogo NR-06, cargos, colaboradores e entregas iniciais
+- `app.js` — Controlador completo (Face ID, foto automática, Termo NR-06, envio WhatsApp Web, alertas e integração)
 - `supabase/001_epi_i9_schema.sql` — Schema PostgreSQL/Supabase com RLS para integração ao i9 CRM
 
-## Como Executar Localmente
-```bash
-python -m http.server 8787
-```
-Acesse: `http://127.0.0.1:8787/`
+## Link Online
+- https://sracm.github.io/sesmt-previas/adriana/

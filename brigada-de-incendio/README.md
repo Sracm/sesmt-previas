@@ -1,33 +1,28 @@
 # App Brigada de Incêndio · Expresso Planalto (ABNT NBR 14276 · NR-23)
 
-Aplicativo web responsivo de **Emergência e Gestão da Brigada de Incêndio** da Expresso Planalto, com **Planta Baixa Interativa 2D e Maquete 3D Arquitetônica** (incluindo frota real **Urbano Itaquá / Marcopolo Torino**), central de acionamento sonoro estilo **Caminhão do Corpo de Bombeiros / Defesa Civil**, controle de brigadistas com foto e gestão de treinamentos mensais.
+Aplicativo web corporativo de **Segurança Patrimonial & Prontidão Operacional** da Expresso Planalto, com **Gêmeo Digital 3D** da garagem (frota real **Urbano Itaquá / Marcopolo Torino**), **Simulação de Foco de Incêndio 3D**, **Central Executiva de Treinamentos com Heatmap Mensal**, **Central de Emergência com Sirene de Bombeiros**, conformidade **AVCB/NBR 14276** e modelagem completa pronta para **Supabase (i9)**.
 
 ## Principais Recursos
-- **Painel de Prontidão:** Indicadores de cobertura da brigada por setor conforme ABNT NBR 14276, alertas críticos de extintores/treinamentos e histórico de simulados.
-- **Planta Baixa 2D & Maquete 3D Interativa:**
-  - Localização dos 12 extintores (PQS ABC, CO₂, Espuma Mecânica e Água) com demarcação NR-23 no piso, hidrantes, cortes de emergência, 4 saídas (`S1`–`S4`), rotas de fuga animadas e Ponto de Encontro.
-  - **Maquete 3D (Three.js):** Ônibus 3D reais da frota **Urbano Itaquá**, Ilha e Tanque Diesel, Subestação NR-10, Sala de TI/CCO, barra de câmera flutuante (*Isométrica, Topo, Garagem, Tour 360°*), **Modo Noturno de Emergência** e foco automático em extintor crítico.
-  - Suporte a upload da planta baixa real da garagem.
+- **Centro de Comando & Prontidão Operacional:**
+  - Placar executivo com Status Global, licença **AVCB vigente**, efetivo apto na garagem agora e último tempo de evacuação vs meta `< 03:00`.
+  - **Matriz Real Setor × Turno (`Manhã / Tarde / Noite`)** conforme ABNT NBR 14276.
+  - **Checklist Mensal de Sistemas Preventivos:** Hidrantes `H1/H2` (NBR 13714), Mangueiras (NBR 12779), Iluminação de Emergência (NBR 10898), Alarme/Botoeiras (NBR 17240), Corte Diesel/Energia e Kit APH/DEA.
+- **Gêmeo Digital 3D & Planta Baixa 2D (`floorplan-3d.js`):**
+  - 12 extintores 3D com demarcação NR-23 no piso, 4 saídas iluminadas (`S1–S4`), hidrantes, cortes de emergência, rotas de fuga animadas, estrutura metálica cutaway e **4 ônibus reais Urbano Itaquá**.
+  - **🔥 Simular Foco 3D:** fogo volumétrico + fumaça animada + onda radar + Modo Noturno automático + focos de luz verde nas saídas de emergência.
+  - **Câmera rápida por setor (`Voar p/:`)**, Tour 360°, pinch-to-zoom no celular e upload de planta baixa real.
+- **Central Executiva de Treinamentos & Histórico NBR 14276:**
+  - Gráfico interativo dos últimos 6 meses (horas × pessoas).
+  - 4 visões em 1 clique com filtros combinados (**Mês · Departamento · Cargo · Funcionário**): **Matriz Mensal (Heatmap)**, **Por Departamento**, **Por Cargo** e **Histórico Completo Auditável** pronto para impressão.
+  - **Lançamento em Turma ou Individual** com os 8 módulos oficiais NBR 14276.
+- **Equipe de Brigadistas & WhatsApp Web:**
+  - Cards com foto editável, cadastro/edição/exclusão de celulares e botão **💬 WhatsApp** (abre direto no **WhatsApp Web** no PC e no app WhatsApp no celular com mensagem contextual pronta).
 - **Central de Emergência & Sirene:**
-  - Botão de acionamento protegido (segurar 2s) com som sintetizado de **Caminhão do Corpo de Bombeiros (Bitonal + Buzina)**, modo Q2B e alerta estilo Defesa Civil.
-  - Tela cheia de emergência com cronômetro, discagem rápida (`193`, `192`, `199`), chamada no Ponto de Encontro e cadastro/edição/exclusão de celulares da equipe.
-  - Sincronização em tempo real entre dispositivos via `server.py` (`/api/emergency/*`).
-- **Brigadistas & Treinamentos Mensais:**
-  - Cadastro de brigadistas por setor e turno com upload de foto real.
-  - Controle de carga horária individual, filtro de 1 toque para quem **nunca treinou (0h)** ou está com treinamento atrasado (>30 dias) e lançamento rápido de treinos.
-- **Menu Lateral Retrátil:** Barra esquerda retrátil no desktop e barra inferior adaptativa no celular.
+  - Botão protegido (segurar 2s — toque, mouse ou teclado) com som offline de **Caminhão do Corpo de Bombeiros**, tela cheia estilo Defesa Civil, 7 contatos externos da garagem e chamada digital no Ponto de Encontro.
+- **Banco Supabase Pronto (`supabase/`):**
+  - `001_brigada_i9_schema.sql` (12 tabelas normalizadas no schema `brigada`, índices FK/parciais, RLS otimizado, Realtime em `alertas_emergencia` e 4 views de BI).
+  - `002_seed_expresso_planalto.sql` (carga inicial de setores, pontos críticos, contatos e AVCB).
+  - Modal **Supabase i9** integrado no app para download dos scripts SQL em 1 clique.
 
-## Estrutura do Projeto
-- `index.html` — Interface principal responsiva
-- `app-data.js` — Dados operacionais da garagem, extintores, brigadistas e treinamentos
-- `app.js` — Regras de negócio, views, modais, sincronização de emergência e planta 2D/3D
-- `floorplan-3d.js` — Motor WebGL (Three.js) da Maquete 3D com iluminação arquitetônica e Modo Noturno
-- `siren-engine.js` — Sintetizador Web Audio de sirene do Corpo de Bombeiros
-- `server.py` — Servidor HTTP local + API de sincronização de alertas em tempo real
-- `assets/` — Texturas tratadas dos ônibus **Urbano Itaquá** usadas nos modelos 3D
-
-## Como Executar Localmente
-```bash
-python server.py
-```
-Acesse: `http://127.0.0.1:8788/`
+## Link Online
+- https://sracm.github.io/sesmt-previas/brigada-de-incendio/
