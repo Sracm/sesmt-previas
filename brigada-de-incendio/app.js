@@ -26,8 +26,13 @@ const uiState = {
   teamSectorFilter: 'ALL',
   teamShiftFilter: 'ALL',
   teamOnlyOnSite: false,
-  // Guia Treinamentos Mensais
+  // Guia Treinamentos Mensais (Painel + Matriz Heatmap + 4 Lentes Executivas)
   trainingStatusFilter: 'ALL', // 'ALL' | 'SEM_TREINAMENTO' | 'ATRASADO' | 'EM_DIA'
+  trainingSubTab: 'overview', // 'overview' | 'by_dept' | 'by_role' | 'timeline'
+  trainingMonthFilter: 'ALL', // 'ALL' | 'YYYY-MM'
+  trainingDeptFilter: 'ALL',
+  trainingRoleFilter: 'ALL',
+  trainingEmpFilter: 'ALL',
   trainingSearch: '',
   // Central de Emergência
   emergencyMode: 'SIMULADO', // 'REAL' | 'SIMULADO'
@@ -1554,10 +1559,30 @@ function renderTeamView() {
 }
 
 // ============================================================================
-// VIEW 4: GUIA DE TREINAMENTOS MENSAIS & CARGA HORÁRIA INDIVIDUAL
+// VIEW 4: CENTRAL EXECUTIVA DE TREINAMENTOS (PAINEL + MATRIZ MENSAL + 4 LENTES)
 // ============================================================================
 function setTrainingFilter(status) {
   uiState.trainingStatusFilter = status;
+  renderMain();
+}
+
+function setTrainingSubTab(tab) {
+  uiState.trainingSubTab = tab;
+  renderMain();
+}
+
+function setTrainingDimFilter(key, val) {
+  uiState[key] = val;
+  renderMain();
+}
+
+function clearTrainingFilters() {
+  uiState.trainingStatusFilter = 'ALL';
+  uiState.trainingMonthFilter = 'ALL';
+  uiState.trainingDeptFilter = 'ALL';
+  uiState.trainingRoleFilter = 'ALL';
+  uiState.trainingEmpFilter = 'ALL';
+  uiState.trainingSearch = '';
   renderMain();
 }
 
@@ -1568,191 +1593,571 @@ function updateTrainingSearch(val) {
   if (el) { el.focus(); el.setSelectionRange(val.length, val.length); }
 }
 
+function getLast6MonthsBuckets() {
+  const names = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  const now = new Date();
+  const out = [];
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    out.push({ key: `${yyyy}-${mm}`, shortLabel: names[d.getMonth()], fullLabel: `${names[d.getMonth()]}/${String(yyyy).slice(-2)}` });
+  }
+  return out;
+}
+
+function openBatchTrainingModal(preSectorId = null) {
+  uiState.lastFocusedBeforeModal = document.activeElement;
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  const a = computeBrigadeAnalytics(appState);
+
+  root.classList.remove('hidden');
+  root.classList.add('flex');
+  root.innerHTML = `
+    <div class="bg-white rounded-t-2xl sm:rounded-2xl max-w-2xl w-full max-h-[92dvh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-view sm:my-auto">
+      <div class="px-5 py-4 bg-navy-900 text-white flex items-center justify-between gap-2 shrink-0">
+        <div>
+          <h3 id="modal-title" class="font-display font-bold text-base">Lançar Novo Treinamento (Individual ou Turma Inteira)</h3>
+          <p class="text-[11px] text-slate-300 mt-0.5">Selecione 1 ou vários brigadistas (ou um setor inteiro) e registre todos de uma só vez.</p>
+        </div>
+        <button onclick="closeModal()" aria-label="Fechar janela" class="w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0">✕</button>
+      </div>
+      <form onsubmit="event.preventDefault(); confirmBatchTraining();" class="p-5 space-y-4 text-xs overflow-y-auto flex-1">
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div class="sm:col-span-6">
+            <label for="bt-topic" class="block font-bold text-slate-700 mb-1">Módulo Oficial ABNT NBR 14276</label>
+            <select id="bt-topic" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-navy-900">
+              ${NBR_TRAINING_MODULES.map(mod => `<option value="${escapeHtml(mod.title)}">${escapeHtml(mod.title)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="sm:col-span-3">
+            <label for="bt-date" class="block font-bold text-slate-700 mb-1">Data</label>
+            <input id="bt-date" type="date" value="${getTodayISO()}" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 font-mono"/>
+          </div>
+          <div class="sm:col-span-3">
+            <label for="bt-hours" class="block font-bold text-slate-700 mb-1">Carga (h)</label>
+            <input id="bt-hours" type="number" min="1" max="24" value="2" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold"/>
+          </div>
+        </div>
+
+        <div>
+          <label for="bt-inst" class="block font-bold text-slate-700 mb-1">Instrutor Responsável</label>
+          <input id="bt-inst" type="text" value="Adriana Silva · TST / Bombeiro Civil" class="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300"/>
+        </div>
+
+        <!-- Quick Selection Shortcuts -->
+        <div class="space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-slate-700">Participantes Presentes:</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" onclick="selectBatchGroup('pending')" class="px-2.5 py-1 rounded-lg bg-fire-50 hover:bg-red-100 border border-red-200 text-fire-700 font-bold text-[11px]">Marcar Pendentes (0h + Atrasados)</button>
+              <button type="button" onclick="selectBatchGroup('all')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-navy-900 font-bold text-[11px]">Todos (${a.members.length})</button>
+              <button type="button" onclick="selectBatchGroup('none')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 font-semibold text-[11px]">Limpar</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto p-2 rounded-xl bg-slate-50 border border-slate-200">
+            ${a.members.map(m => {
+              const checked = preSectorId ? (m.sectorId === preSectorId) : (m.trainingStatus !== 'EM_DIA');
+              return `
+                <label class="flex items-center gap-2.5 p-2 rounded-lg bg-white border border-slate-200 hover:border-emerald-400 cursor-pointer">
+                  <input type="checkbox" class="bt-emp-cb w-4 h-4 rounded text-emerald-600" value="${m.id}" data-status="${m.trainingStatus}" ${checked ? 'checked' : ''}/>
+                  <img src="${m.photo}" alt="" class="w-8 h-8 rounded-lg object-cover shrink-0"/>
+                  <div class="min-w-0 flex-1">
+                    <div class="font-bold text-navy-900 truncate">${escapeHtml(m.name)}</div>
+                    <div class="text-[10px] text-slate-600 truncate">${escapeHtml(m.departmentName)} · ${m.totalHours}h</div>
+                  </div>
+                </label>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <div class="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="closeModal()" class="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold">Cancelar</button>
+          <button type="submit" class="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-display font-bold">
+            ✓ Salvar Treinamento para Selecionados
+          </button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+function selectBatchGroup(mode) {
+  document.querySelectorAll('.bt-emp-cb').forEach(cb => {
+    if (mode === 'all') cb.checked = true;
+    else if (mode === 'none') cb.checked = false;
+    else if (mode === 'pending') cb.checked = cb.getAttribute('data-status') !== 'EM_DIA';
+  });
+}
+
+function confirmBatchTraining() {
+  const checkedIds = Array.from(document.querySelectorAll('.bt-emp-cb:checked')).map(cb => cb.value);
+  if (checkedIds.length === 0) {
+    showToast('Selecione ao menos 1 brigadista', 'Marque os participantes presentes no treinamento.', 'warning');
+    return;
+  }
+  const date = document.getElementById('bt-date')?.value || getTodayISO();
+  const hours = Math.min(24, Math.max(1, Number(document.getElementById('bt-hours')?.value || 2)));
+  const topic = (document.getElementById('bt-topic')?.value || 'Treinamento Mensal NBR 14276').trim();
+  const instructor = (document.getElementById('bt-inst')?.value || 'SESMT').trim();
+
+  checkedIds.forEach(id => {
+    const b = appState.brigadistas.find(x => x.id === id);
+    if (!b) return;
+    if (!Array.isArray(b.trainings)) b.trainings = [];
+    b.trainings.unshift({ date, topic, hours, instructor });
+    if ((b.roleInBrigade || '').includes('Candidat')) {
+      b.roleInBrigade = 'Brigadista Combate';
+    }
+  });
+
+  saveBrigadeState(appState);
+  closeModal();
+  renderAll();
+  showToast(
+    `Treinamento Registrado (${checkedIds.length} brigadista${checkedIds.length === 1 ? '' : 's'})!`,
+    `+${hours}h lançadas em "${topic}" — Matriz Mensal e Histórico atualizados.`,
+    'success'
+  );
+}
+
 function renderTrainingView() {
   const a = computeBrigadeAnalytics(appState);
+  const months = getLast6MonthsBuckets();
+  const distinctRoles = [...new Set(a.members.map(m => m.roleInBrigade))].sort();
   const q = uiState.trainingSearch.trim().toLowerCase();
 
-  // Order strictly by risk: SEM_TREINAMENTO (0h) -> ATRASADO (>30d) -> EM_DIA
+  // Flatten ALL training logs across all employees for Monthly Chart & Timeline
+  const allLogs = [];
+  a.members.forEach(m => {
+    const sec = getSectorById(m.sectorId);
+    (m.trainings || []).forEach(tr => {
+      const monthKey = (tr.date || '').slice(0, 7);
+      allLogs.push({
+        empId: m.id,
+        empName: m.name,
+        empPhoto: m.photo,
+        matricula: m.matricula,
+        role: m.roleInBrigade,
+        sectorId: m.sectorId,
+        sectorName: sec.shortName,
+        departmentName: m.departmentName,
+        shift: m.shift,
+        date: tr.date,
+        monthKey,
+        topic: tr.topic,
+        hours: Number(tr.hours || 0),
+        instructor: tr.instructor || 'SESMT'
+      });
+    });
+  });
+  allLogs.sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+
+  // Monthly chart aggregates (last 6 months)
+  const monthStats = months.map(mo => {
+    const logsInMo = allLogs.filter(l => l.monthKey === mo.key);
+    const totalHours = logsInMo.reduce((acc, l) => acc + l.hours, 0);
+    const uniqueEmps = new Set(logsInMo.map(l => l.empId)).size;
+    return { ...mo, totalHours, uniqueEmps, sessionsCount: logsInMo.length };
+  });
+  const maxMonthHours = Math.max(4, ...monthStats.map(ms => ms.totalHours));
+
+  // Filter employees by all selected dimensions
   const rank = { SEM_TREINAMENTO: 0, ATRASADO: 1, EM_DIA: 2 };
-  const list = [...a.members]
+  const filteredMembers = [...a.members]
     .sort((x, y) => (rank[x.trainingStatus] - rank[y.trainingStatus]) || (x.totalHours - y.totalHours))
     .filter(m => {
       if (uiState.trainingStatusFilter !== 'ALL' && m.trainingStatus !== uiState.trainingStatusFilter) return false;
-      if (q && !(m.name.toLowerCase().includes(q) || m.departmentName.toLowerCase().includes(q) || m.matricula.includes(q))) return false;
+      if (uiState.trainingDeptFilter !== 'ALL' && m.sectorId !== uiState.trainingDeptFilter) return false;
+      if (uiState.trainingRoleFilter !== 'ALL' && m.roleInBrigade !== uiState.trainingRoleFilter) return false;
+      if (uiState.trainingEmpFilter !== 'ALL' && m.id !== uiState.trainingEmpFilter) return false;
+      if (uiState.trainingMonthFilter !== 'ALL') {
+        const trainedInMonth = (m.trainings || []).some(t => (t.date || '').slice(0, 7) === uiState.trainingMonthFilter);
+        if (!trainedInMonth) return false;
+      }
+      if (q && !(m.name.toLowerCase().includes(q) || m.departmentName.toLowerCase().includes(q) || m.roleInBrigade.toLowerCase().includes(q) || m.matricula.includes(q))) return false;
       return true;
     });
 
-  return `
-    <div class="animate-view space-y-5 sm:space-y-6">
-      <!-- Header -->
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div class="min-w-0">
-          <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">Guia de Treinamentos Mensais & Carga Horária</h1>
-          <p class="text-xs text-slate-500 mt-1">Acompanhe quem está com treinamento atrasado (&gt;30d), carga horária individual (meta 2h/mês = 24h/ano) e quem ainda tem <strong>0h (nunca treinou)</strong>.</p>
-        </div>
-        <button onclick="openLogTrainingModal()" class="w-full sm:w-auto justify-center min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-display font-bold text-xs uppercase tracking-wide transition whitespace-nowrap shrink-0">
-          + Lançar Treinamento Mensal
-        </button>
-      </div>
+  // Filter flat audit logs by all selected dimensions
+  const filteredLogs = allLogs.filter(l => {
+    if (uiState.trainingMonthFilter !== 'ALL' && l.monthKey !== uiState.trainingMonthFilter) return false;
+    if (uiState.trainingDeptFilter !== 'ALL' && l.sectorId !== uiState.trainingDeptFilter) return false;
+    if (uiState.trainingRoleFilter !== 'ALL' && l.role !== uiState.trainingRoleFilter) return false;
+    if (uiState.trainingEmpFilter !== 'ALL' && l.empId !== uiState.trainingEmpFilter) return false;
+    if (q && !(l.empName.toLowerCase().includes(q) || l.departmentName.toLowerCase().includes(q) || l.role.toLowerCase().includes(q) || l.topic.toLowerCase().includes(q))) return false;
+    return true;
+  });
 
-      <!-- 4 Interactive Filter Cards (0h | Atrasados | Em Dia | Horas Totais) -->
-      <div class="grid grid-cols-1 min-[440px]:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
-        <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'ALL' : 'SEM_TREINAMENTO'}')"
-          class="text-left rounded-2xl p-4 border-2 transition ${
-            uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'bg-fire-600 text-white border-fire-700 shadow-fireGlow' : 'bg-white border-red-300 hover:border-fire-600 shadow-card'
-          }">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-bold uppercase ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'text-red-100' : 'text-fire-700'}">🚨 Nunca Treinaram (0h)</span>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'bg-white/20 text-white' : 'blink-red-white border'}">Crítico</span>
-          </div>
-          <div class="font-display font-extrabold text-3xl mt-1.5 tabular-nums">${a.semTreino.length}</div>
-          <div class="text-[11px] mt-1 ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'text-red-100' : 'text-slate-500'}">Clique para filtrar quem tem 0h</div>
-        </button>
+  const hasAnyFilter = uiState.trainingStatusFilter !== 'ALL' || uiState.trainingMonthFilter !== 'ALL' || uiState.trainingDeptFilter !== 'ALL' || uiState.trainingRoleFilter !== 'ALL' || uiState.trainingEmpFilter !== 'ALL' || Boolean(q);
 
-        <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'ATRASADO' ? 'ALL' : 'ATRASADO'}')"
-          class="text-left rounded-2xl p-4 border-2 transition ${
-            uiState.trainingStatusFilter === 'ATRASADO' ? 'bg-amber-600 text-white border-amber-700 shadow-cardHover' : 'bg-white border-amber-300 hover:border-amber-500 shadow-card'
-          }">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-bold uppercase ${uiState.trainingStatusFilter === 'ATRASADO' ? 'text-amber-100' : 'text-amber-800'}">⏰ Atrasados (&gt;30d)</span>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${uiState.trainingStatusFilter === 'ATRASADO' ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-800 border border-amber-200'}">Mensal</span>
-          </div>
-          <div class="font-display font-extrabold text-3xl mt-1.5 tabular-nums">${a.atrasados.length}</div>
-          <div class="text-[11px] mt-1 ${uiState.trainingStatusFilter === 'ATRASADO' ? 'text-amber-100' : 'text-slate-500'}">Sem reciclagem mensal no prazo</div>
-        </button>
+  // Build Active Sub-Tab Body
+  let bodyHTML = '';
 
-        <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'EM_DIA' ? 'ALL' : 'EM_DIA'}')"
-          class="text-left rounded-2xl p-4 border-2 transition ${
-            uiState.trainingStatusFilter === 'EM_DIA' ? 'bg-emerald-600 text-white border-emerald-700 shadow-cardHover' : 'bg-white border-emerald-200 hover:border-emerald-500 shadow-card'
-          }">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-bold uppercase ${uiState.trainingStatusFilter === 'EM_DIA' ? 'text-emerald-100' : 'text-emerald-700'}">✅ Em Dia (Mês Atual)</span>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${uiState.trainingStatusFilter === 'EM_DIA' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}">Aptos</span>
-          </div>
-          <div class="font-display font-extrabold text-3xl mt-1.5 tabular-nums">${a.emDia.length}</div>
-          <div class="text-[11px] mt-1 ${uiState.trainingStatusFilter === 'EM_DIA' ? 'text-emerald-100' : 'text-slate-500'}">Treinaram nos últimos 30 dias</div>
-        </button>
-
-        <button onclick="setTrainingFilter('ALL')"
-          class="text-left rounded-2xl p-4 border-2 transition ${
-            uiState.trainingStatusFilter === 'ALL' ? 'bg-navy-900 text-white border-navy-900 shadow-cardHover' : 'bg-white border-slate-200 hover:border-navy-800 shadow-card'
-          }">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-bold uppercase ${uiState.trainingStatusFilter === 'ALL' ? 'text-blue-200' : 'text-slate-500'}">⏱️ Carga Horária Total</span>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${uiState.trainingStatusFilter === 'ALL' ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'}">Todos (${a.members.length})</span>
-          </div>
-          <div class="font-display font-extrabold text-3xl mt-1.5 tabular-nums">${a.totalHoursAll}h</div>
-          <div class="text-[11px] mt-1 ${uiState.trainingStatusFilter === 'ALL' ? 'text-slate-300' : 'text-slate-500'}">Média individual: ${a.avgHours}h / ano</div>
-        </button>
-      </div>
-
-      <!-- Search + Tracker List -->
-      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-card overflow-hidden">
-        <div class="p-4 sm:p-5 border-b border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div class="text-xs font-semibold text-slate-700">
-            Exibindo <strong>${list.length}</strong> brigadista${list.length === 1 ? '' : 's'} (ordenados por prioridade: 0h → Atrasados → Em Dia)
-          </div>
-          <input id="training-search-input" type="text" value="${escapeHtml(uiState.trainingSearch)}" oninput="updateTrainingSearch(this.value)"
-            placeholder="Filtrar por nome, matrícula ou setor..."
-            class="w-full sm:w-72 min-h-[42px] sm:min-h-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm sm:text-xs focus:outline-none focus:ring-2 focus:ring-navy-800/30"/>
-        </div>
-
-        <!-- Mobile & Tablet Stacked Cards (< xl) -->
-        <div class="xl:hidden divide-y divide-slate-100">
-          ${list.map(m => `
-            <div class="p-4 space-y-3 text-xs ${m.trainingStatus === 'SEM_TREINAMENTO' ? 'bg-fire-50/50 border-l-4 border-l-fire-600' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-50/35 border-l-4 border-l-amber-500' : '')}">
-              <div class="flex items-start justify-between gap-2.5">
-                <div class="flex items-center gap-3 min-w-0">
-                  <img src="${m.photo}" alt="${escapeHtml(m.name)}" class="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0"/>
-                  <div class="min-w-0">
-                    <div class="font-display font-bold text-sm text-navy-900 truncate">${escapeHtml(m.name)}</div>
-                    <div class="text-[11px] text-slate-500 truncate">${escapeHtml(m.departmentName)} · ${escapeHtml(m.roleInBrigade)}</div>
-                  </div>
-                </div>
-                ${getTrainingBadgeHTML(m)}
-              </div>
-
-              <div class="grid grid-cols-3 gap-2 bg-white rounded-xl p-2.5 border border-slate-200/70 text-center font-mono">
-                <div>
-                  <div class="text-[9.5px] font-sans uppercase text-slate-400">Formação</div>
-                  <div class="font-bold text-navy-900">${m.formationHours}h</div>
-                </div>
-                <div>
-                  <div class="text-[9.5px] font-sans uppercase text-slate-400">Mensais</div>
-                  <div class="font-bold text-navy-900">${m.monthlyHours}h</div>
-                </div>
-                <div>
-                  <div class="text-[9.5px] font-sans uppercase text-slate-400">Total Indiv.</div>
-                  <div class="font-extrabold ${m.totalHours === 0 ? 'text-fire-700' : 'text-emerald-700'}">${m.totalHours}h</div>
+  if (uiState.trainingSubTab === 'overview') {
+    // 1. MATRIZ MENSAL (HEATMAP EXECUTIVO — FUNCIONÁRIO × ÚLTIMOS 6 MESES)
+    bodyHTML = `
+      <!-- Mobile Cards with 6-Month Mini Strip (< lg) -->
+      <div class="lg:hidden divide-y divide-slate-100">
+        ${filteredMembers.length === 0 ? `<div class="p-8 text-center text-xs text-slate-500">Nenhum brigadista encontrado para os filtros selecionados.</div>` : filteredMembers.map(m => `
+          <div class="p-4 space-y-3 text-xs ${m.trainingStatus === 'SEM_TREINAMENTO' ? 'bg-fire-50/40 border-l-4 border-l-fire-600' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-50/35 border-l-4 border-l-amber-500' : '')}">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <img src="${m.photo}" alt="${escapeHtml(m.name)}" class="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"/>
+                <div class="min-w-0">
+                  <div class="font-display font-bold text-sm text-navy-900 truncate">${escapeHtml(m.name)}</div>
+                  <div class="text-[11px] text-slate-600 truncate">${escapeHtml(m.departmentName)} · ${escapeHtml(m.roleInBrigade)}</div>
                 </div>
               </div>
-
-              <div class="text-[11px] text-slate-600">
-                <strong>Último treino:</strong> ${m.lastTrainingDate ? `${formatDateBR(m.lastTrainingDate)} — ${escapeHtml(m.lastTrainingTopic)}` : 'Nenhum treinamento registrado ainda (0h)'}
-              </div>
-
-              <div class="grid grid-cols-2 gap-2">
-                <button onclick="openTrainingHistoryModal('${m.id}')" class="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold">
-                  Histórico (${(m.trainings || []).length})
-                </button>
-                <button onclick="openLogTrainingModal('${m.id}')" class="min-h-[40px] px-3 py-1.5 rounded-xl bg-navy-900 hover:bg-emerald-600 text-white font-semibold">
-                  + Lançar Treino
-                </button>
-              </div>
+              ${getTrainingBadgeHTML(m)}
             </div>
-          `).join('')}
-        </div>
+            <div class="grid grid-cols-6 gap-1 text-center">
+              ${months.map(mo => {
+                const hrs = (m.trainings || []).filter(t => (t.date || '').slice(0, 7) === mo.key).reduce((acc, t) => acc + Number(t.hours || 0), 0);
+                const cls = hrs > 0 ? 'bg-emerald-100 text-emerald-900 border-emerald-300 font-extrabold' : (m.totalHours === 0 ? 'bg-red-50 text-fire-700 border-red-200' : 'bg-slate-50 text-slate-400 border-slate-200');
+                return `<button onclick="openTrainingHistoryModal('${m.id}')" class="py-1.5 rounded-lg border text-[10px] font-mono ${cls}"><div>${mo.shortLabel}</div><div>${hrs > 0 ? hrs + 'h' : (m.totalHours === 0 ? '0h' : '—')}</div></button>`;
+              }).join('')}
+            </div>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button onclick="openTrainingHistoryModal('${m.id}')" class="min-h-[40px] px-2 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold text-[11px]">Histórico (${(m.trainings || []).length})</button>
+              <button onclick="openBrigadistaWhatsApp('${m.id}')" class="min-h-[40px] px-2 py-1.5 rounded-xl bg-[#25D366]/15 border border-[#25D366]/50 text-emerald-900 font-bold text-[11px]">💬 Cobrar</button>
+              <button onclick="openLogTrainingModal('${m.id}')" class="min-h-[40px] px-2 py-1.5 rounded-xl bg-navy-900 text-white font-semibold text-[11px]">+ Treinar</button>
+            </div>
+          </div>
+        `).join('')}
+      </div>
 
-        <!-- Desktop Table (xl+) — 5 clean columns that never clip at 1280px/1440px -->
-        <div class="hidden xl:block overflow-x-auto">
-          <table class="w-full text-left border-collapse text-xs">
-            <thead class="bg-slate-50 border-b border-slate-200/80 text-[10.5px] uppercase tracking-wider text-slate-500">
-              <tr>
-                <th class="py-3 px-3.5">Brigadista / Departamento</th>
-                <th class="py-3 px-3">Status Mensal</th>
-                <th class="py-3 px-3">Carga Horária Individual</th>
-                <th class="py-3 px-3">Último Treinamento</th>
-                <th class="py-3 px-3.5 text-right">Ações</th>
+      <!-- Desktop Executive Heatmap Matrix (lg+) -->
+      <div class="hidden lg:block overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead class="bg-slate-50 border-b border-slate-200 text-[10.5px] uppercase tracking-wider text-slate-600">
+            <tr>
+              <th class="py-3 px-4">Funcionário · Cargo · Departamento</th>
+              ${months.map(mo => `
+                <th class="py-3 px-2 text-center ${uiState.trainingMonthFilter === mo.key ? 'bg-navy-900 text-white' : ''}">
+                  <button onclick="setTrainingDimFilter('trainingMonthFilter', '${uiState.trainingMonthFilter === mo.key ? 'ALL' : mo.key}')" class="font-mono font-bold hover:underline">${mo.fullLabel}</button>
+                </th>
+              `).join('')}
+              <th class="py-3 px-3 text-center">Acumulado</th>
+              <th class="py-3 px-3">Status</th>
+              <th class="py-3 px-4 text-right">Ações</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${filteredMembers.length === 0 ? `<tr><td colspan="10" class="py-10 text-center text-slate-500">Nenhum brigadista encontrado para os filtros aplicados.</td></tr>` : filteredMembers.map(m => `
+              <tr class="${m.trainingStatus === 'SEM_TREINAMENTO' ? 'bg-fire-50/35' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-50/25' : 'hover:bg-slate-50/80')} transition">
+                <td class="py-3 px-4">
+                  <div class="flex items-center gap-2.5">
+                    <img src="${m.photo}" alt="${escapeHtml(m.name)}" class="w-9 h-9 rounded-xl object-cover border border-slate-200 shrink-0"/>
+                    <div class="min-w-0">
+                      <div class="font-display font-bold text-navy-900 truncate max-w-[195px]">${escapeHtml(m.name)}</div>
+                      <div class="text-[11px] text-slate-600 truncate max-w-[215px]">${escapeHtml(m.roleInBrigade)} · <span class="text-slate-500">${escapeHtml(m.departmentName)}</span></div>
+                    </div>
+                  </div>
+                </td>
+                ${months.map(mo => {
+                  const logs = (m.trainings || []).filter(t => (t.date || '').slice(0, 7) === mo.key);
+                  const hrs = logs.reduce((acc, t) => acc + Number(t.hours || 0), 0);
+                  const title = logs.length > 0 ? logs.map(l => `${formatDateBR(l.date)}: ${l.topic} (${l.hours}h)`).join(' | ') : 'Sem treinamento neste mês';
+                  if (hrs > 0) {
+                    return `<td class="py-2.5 px-1.5 text-center"><button onclick="openTrainingHistoryModal('${m.id}')" title="${escapeHtml(title)}" class="w-12 py-1.5 rounded-lg bg-emerald-100 hover:bg-emerald-600 hover:text-white text-emerald-900 border border-emerald-300 font-mono font-extrabold text-[11px] transition">${hrs}h</button></td>`;
+                  }
+                  if (m.totalHours === 0) {
+                    return `<td class="py-2.5 px-1.5 text-center"><span title="Nunca treinou (0h)" class="inline-block w-12 py-1.5 rounded-lg bg-red-50 text-fire-700 border border-red-200 font-mono font-bold text-[10.5px]">0h</span></td>`;
+                  }
+                  return `<td class="py-2.5 px-1.5 text-center"><span title="${escapeHtml(title)}" class="inline-block w-12 py-1.5 rounded-lg bg-slate-50 text-slate-400 border border-slate-100 font-mono text-[11px]">—</span></td>`;
+                }).join('')}
+                <td class="py-3 px-3 text-center font-mono">
+                  <div class="font-extrabold ${m.totalHours === 0 ? 'text-fire-700' : 'text-navy-900'}">${m.totalHours}h</div>
+                  <div class="text-[10px] text-slate-500">meta ${m.annualGoalHours}h</div>
+                </td>
+                <td class="py-3 px-3 whitespace-nowrap">${getTrainingBadgeHTML(m)}</td>
+                <td class="py-3 px-4 text-right whitespace-nowrap">
+                  <div class="inline-flex items-center gap-1.5">
+                    <button onclick="openBrigadistaWhatsApp('${m.id}')" title="Enviar lembrete no WhatsApp Web" class="px-2.5 py-1.5 rounded-lg bg-[#25D366]/15 hover:bg-[#25D366] border border-[#25D366]/50 text-emerald-900 hover:text-navy-950 font-bold text-[11px] transition">💬</button>
+                    <button onclick="openLogTrainingModal('${m.id}')" class="px-2.5 py-1.5 rounded-lg bg-navy-900 hover:bg-emerald-700 text-white font-semibold text-[11px] transition">+ Treinar</button>
+                  </div>
+                </td>
               </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100">
-              ${list.map(m => `
-                <tr class="${m.trainingStatus === 'SEM_TREINAMENTO' ? 'bg-fire-50/45' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-50/30' : 'hover:bg-slate-50')} transition">
-                  <td class="py-3 px-3.5">
-                    <div class="flex items-center gap-2.5">
-                      <img src="${m.photo}" alt="${escapeHtml(m.name)}" class="w-9 h-9 rounded-xl object-cover border border-slate-200 shrink-0"/>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  } else if (uiState.trainingSubTab === 'by_dept') {
+    // 2. VISÃO POR DEPARTAMENTO / SETOR
+    bodyHTML = `
+      <div class="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+        ${SECTORS.filter(s => uiState.trainingDeptFilter === 'ALL' || s.id === uiState.trainingDeptFilter).map(sec => {
+          const secMembers = filteredMembers.filter(m => m.sectorId === sec.id);
+          const secLogs = filteredLogs.filter(l => l.sectorId === sec.id);
+          const secEmDia = secMembers.filter(m => m.trainingStatus === 'EM_DIA').length;
+          const secHours = secMembers.reduce((acc, m) => acc + m.totalHours, 0);
+          const pct = secMembers.length > 0 ? Math.round((secEmDia / secMembers.length) * 100) : 0;
+          return `
+            <div class="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="w-3 h-3 rounded-full shrink-0" style="background:${sec.color}"></span>
+                    <h3 class="font-display font-extrabold text-sm text-navy-900">${escapeHtml(sec.name)}</h3>
+                  </div>
+                  <div class="text-[11px] text-slate-600 mt-0.5">${secMembers.length} brigadista(s) · ${secLogs.length} registro(s) no filtro · <strong>${secHours}h</strong> acumuladas</div>
+                </div>
+                <button onclick="openBatchTrainingModal('${sec.id}')" class="px-3 py-1.5 rounded-lg bg-navy-900 hover:bg-emerald-700 text-white font-bold text-[11px] transition whitespace-nowrap">
+                  + Treinar Setor
+                </button>
+              </div>
+              <div class="space-y-1">
+                <div class="flex justify-between text-[11px] font-mono">
+                  <span class="text-slate-600">Adesão mensal em dia</span>
+                  <span class="font-extrabold ${pct >= 80 ? 'text-emerald-700' : 'text-amber-700'}">${secEmDia}/${secMembers.length} (${pct}%)</span>
+                </div>
+                <div class="h-2 bg-white rounded-full overflow-hidden border border-slate-200">
+                  <div class="h-full rounded-full ${pct >= 80 ? 'bg-emerald-600' : 'bg-amber-500'}" style="width:${pct}%"></div>
+                </div>
+              </div>
+              <div class="divide-y divide-slate-200/70 bg-white rounded-xl border border-slate-200/80">
+                ${secMembers.length === 0 ? `<div class="p-3 text-center text-[11px] text-slate-500">Sem registros neste filtro.</div>` : secMembers.map(m => `
+                  <div class="p-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <img src="${m.photo}" alt="" class="w-7 h-7 rounded-lg object-cover shrink-0"/>
                       <div class="min-w-0">
-                        <div class="font-display font-bold text-navy-900 truncate max-w-[190px]">${escapeHtml(m.name)}</div>
-                        <div class="text-[11px] text-slate-500 truncate max-w-[190px]">${escapeHtml(m.departmentName)}</div>
+                        <div class="font-bold text-navy-900 truncate">${escapeHtml(m.name)}</div>
+                        <div class="text-[10.5px] text-slate-600 truncate">${escapeHtml(m.roleInBrigade)} · ${m.totalHours}h</div>
                       </div>
                     </div>
-                  </td>
-                  <td class="py-3 px-3 whitespace-nowrap">${getTrainingBadgeHTML(m)}</td>
-                  <td class="py-3 px-3 w-48">
-                    <div class="flex items-center justify-between gap-2 text-[11px] font-mono mb-1">
-                      <span class="font-extrabold ${m.totalHours === 0 ? 'text-fire-700' : 'text-navy-900'}">${m.totalHours}h</span>
-                      <span class="text-slate-400">Meta ${m.annualGoalHours}h</span>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      ${getTrainingBadgeHTML(m)}
+                      <button onclick="openTrainingHistoryModal('${m.id}')" class="px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-100 text-[10.5px] font-semibold text-slate-700">Ver</button>
                     </div>
-                    <div class="h-2 bg-slate-100 rounded-full overflow-hidden">
-                      <div class="h-full rounded-full ${m.totalHours === 0 ? 'bg-fire-500' : (m.trainingStatus === 'ATRASADO' ? 'bg-amber-500' : 'bg-emerald-500')}" style="width:${Math.max(m.totalHours === 0 ? 0 : 8, m.progressPct)}%"></div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else if (uiState.trainingSubTab === 'by_role') {
+    // 3. VISÃO POR CARGO / FUNÇÃO NA BRIGADA
+    const rolesToShow = distinctRoles.filter(r => uiState.trainingRoleFilter === 'ALL' || r === uiState.trainingRoleFilter);
+    bodyHTML = `
+      <div class="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+        ${rolesToShow.map(roleName => {
+          const rMembers = filteredMembers.filter(m => m.roleInBrigade === roleName);
+          if (rMembers.length === 0) return '';
+          const rEmDia = rMembers.filter(m => m.trainingStatus === 'EM_DIA').length;
+          const rHours = rMembers.reduce((acc, m) => acc + m.totalHours, 0);
+          const pct = Math.round((rEmDia / rMembers.length) * 100);
+          return `
+            <div class="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <h3 class="font-display font-extrabold text-sm text-navy-900">${escapeHtml(roleName)}</h3>
+                  <div class="text-[11px] text-slate-600 mt-0.5">${rMembers.length} integrante(s) · <strong>${rHours}h</strong> acumuladas</div>
+                </div>
+                <span class="px-2.5 py-1 rounded-full font-mono font-bold text-[11px] border ${pct === 100 ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}">${pct}% em dia</span>
+              </div>
+              <div class="divide-y divide-slate-200/70 bg-white rounded-xl border border-slate-200/80">
+                ${rMembers.map(m => `
+                  <div class="p-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <img src="${m.photo}" alt="" class="w-7 h-7 rounded-lg object-cover shrink-0"/>
+                      <div class="min-w-0">
+                        <div class="font-bold text-navy-900 truncate">${escapeHtml(m.name)}</div>
+                        <div class="text-[10.5px] text-slate-600 truncate">${escapeHtml(m.departmentName)} · Turno ${m.shift} · ${m.totalHours}h</div>
+                      </div>
                     </div>
-                    <div class="text-[10px] text-slate-400 font-mono mt-1">Form. ${m.formationHours}h + Mensal ${m.monthlyHours}h</div>
-                  </td>
-                  <td class="py-3 px-3">
-                    <div class="font-mono text-[11px] text-slate-700">${m.lastTrainingDate ? formatDateBR(m.lastTrainingDate) : '—'}</div>
-                    <div class="text-[11px] text-slate-500 truncate max-w-[180px]">${escapeHtml(m.lastTrainingTopic)}</div>
-                  </td>
-                  <td class="py-3 px-3.5 text-right whitespace-nowrap">
-                    <div class="inline-flex items-center gap-1.5">
-                      <button onclick="openTrainingHistoryModal('${m.id}')" class="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-[11px]">Histórico</button>
-                      <button onclick="openLogTrainingModal('${m.id}')" class="px-2.5 py-1.5 rounded-lg bg-navy-900 hover:bg-emerald-600 text-white font-semibold text-[11px]">+ Treinar</button>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      ${getTrainingBadgeHTML(m)}
+                      <button onclick="openLogTrainingModal('${m.id}')" class="px-2 py-1 rounded-md bg-navy-900 text-white text-[10.5px] font-bold">+h</button>
                     </div>
-                  </td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }).join('') || `<div class="p-8 text-center text-xs text-slate-500 col-span-2">Nenhum cargo encontrado para os filtros aplicados.</div>`}
+      </div>
+    `;
+  } else {
+    // 4. HISTÓRICO COMPLETO (LINHA DO TEMPO AUDITÁVEL POR MÊS, FUNCIONÁRIO, CARGO E DEPARTAMENTO)
+    bodyHTML = `
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead class="bg-slate-50 border-b border-slate-200 text-[10.5px] uppercase tracking-wider text-slate-600">
+            <tr>
+              <th class="py-3 px-4">Data / Mês</th>
+              <th class="py-3 px-3">Funcionário</th>
+              <th class="py-3 px-3">Cargo / Função</th>
+              <th class="py-3 px-3">Departamento</th>
+              <th class="py-3 px-3">Módulo NBR 14276 &amp; Instrutor</th>
+              <th class="py-3 px-4 text-right">Horas</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${filteredLogs.length === 0 ? `<tr><td colspan="6" class="py-10 text-center text-slate-500">Nenhum treinamento registrado para os filtros selecionados.</td></tr>` : filteredLogs.map(l => `
+              <tr class="hover:bg-slate-50 transition">
+                <td class="py-3 px-4 whitespace-nowrap font-mono">
+                  <div class="font-bold text-navy-900">${formatDateBR(l.date)}</div>
+                  <div class="text-[10px] text-slate-500">${l.monthKey}</div>
+                </td>
+                <td class="py-3 px-3">
+                  <div class="flex items-center gap-2">
+                    <img src="${l.empPhoto}" alt="" class="w-7 h-7 rounded-lg object-cover shrink-0"/>
+                    <div class="min-w-0">
+                      <div class="font-bold text-navy-900 truncate max-w-[160px]">${escapeHtml(l.empName)}</div>
+                      <div class="text-[10px] font-mono text-slate-500">Mat. ${l.matricula}</div>
+                    </div>
+                  </div>
+                </td>
+                <td class="py-3 px-3 font-semibold text-slate-700">${escapeHtml(l.role)}</td>
+                <td class="py-3 px-3 text-slate-600">${escapeHtml(l.departmentName)}</td>
+                <td class="py-3 px-3">
+                  <div class="font-semibold text-navy-900">${escapeHtml(l.topic)}</div>
+                  <div class="text-[10.5px] text-slate-500">Instrutor: ${escapeHtml(l.instructor)}</div>
+                </td>
+                <td class="py-3 px-4 text-right font-mono font-extrabold text-emerald-700 whitespace-nowrap">+${l.hours}h</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="animate-view space-y-5">
+      <!-- Executive Header + Batch & Individual CTAs -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy-900 leading-tight">Central de Treinamentos &amp; Histórico NBR 14276</h1>
+          <p class="text-xs text-slate-600 mt-1">Acompanhe o histórico por <strong>funcionário, cargo, departamento e mês</strong> — e lance treinamentos individuais ou por turma inteira.</p>
         </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button onclick="openBatchTrainingModal()" class="flex-1 sm:flex-none justify-center min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-display font-bold text-xs uppercase tracking-wide shadow-sm transition whitespace-nowrap">
+            + Lançar Treino / Turma
+          </button>
+          <button onclick="window.print()" class="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-navy-900 font-semibold text-xs transition whitespace-nowrap">
+            🖨️ Imprimir Relatório
+          </button>
+        </div>
+      </div>
+
+      <!-- Top Bento Row: 4 Compact KPIs (6 cols) + Interactive 6-Month Evolution Bar Chart (6 cols) -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        <!-- 4 Status KPIs -->
+        <div class="xl:col-span-6 grid grid-cols-2 gap-3">
+          <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'ALL' : 'SEM_TREINAMENTO'}')"
+            class="text-left rounded-2xl p-3.5 border-2 transition ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'bg-fire-700 text-white border-fire-700 shadow-fireGlow' : 'bg-white border-red-200 hover:border-fire-600 shadow-card'}">
+            <div class="text-[10.5px] font-bold uppercase ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'text-red-100' : 'text-fire-700'}">Nunca Treinaram (0h)</div>
+            <div class="font-display font-extrabold text-2xl sm:text-3xl mt-1 tabular-nums">${a.semTreino.length}</div>
+            <div class="text-[11px] mt-0.5 ${uiState.trainingStatusFilter === 'SEM_TREINAMENTO' ? 'text-red-100' : 'text-slate-600'}">Clique p/ filtrar 0h</div>
+          </button>
+
+          <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'ATRASADO' ? 'ALL' : 'ATRASADO'}')"
+            class="text-left rounded-2xl p-3.5 border-2 transition ${uiState.trainingStatusFilter === 'ATRASADO' ? 'bg-amber-600 text-white border-amber-700' : 'bg-white border-amber-200 hover:border-amber-500 shadow-card'}">
+            <div class="text-[10.5px] font-bold uppercase ${uiState.trainingStatusFilter === 'ATRASADO' ? 'text-amber-100' : 'text-amber-800'}">Atrasados (&gt;30d)</div>
+            <div class="font-display font-extrabold text-2xl sm:text-3xl mt-1 tabular-nums">${a.atrasados.length}</div>
+            <div class="text-[11px] mt-0.5 ${uiState.trainingStatusFilter === 'ATRASADO' ? 'text-amber-100' : 'text-slate-600'}">Reciclagem pendente</div>
+          </button>
+
+          <button onclick="setTrainingFilter('${uiState.trainingStatusFilter === 'EM_DIA' ? 'ALL' : 'EM_DIA'}')"
+            class="text-left rounded-2xl p-3.5 border-2 transition ${uiState.trainingStatusFilter === 'EM_DIA' ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white border-emerald-200 hover:border-emerald-500 shadow-card'}">
+            <div class="text-[10.5px] font-bold uppercase ${uiState.trainingStatusFilter === 'EM_DIA' ? 'text-emerald-100' : 'text-emerald-800'}">Em Dia (≤30d)</div>
+            <div class="font-display font-extrabold text-2xl sm:text-3xl mt-1 tabular-nums">${a.emDia.length}</div>
+            <div class="text-[11px] mt-0.5 ${uiState.trainingStatusFilter === 'EM_DIA' ? 'text-emerald-100' : 'text-slate-600'}">Aptos no mês</div>
+          </button>
+
+          <button onclick="setTrainingFilter('ALL')"
+            class="text-left rounded-2xl p-3.5 border-2 transition ${uiState.trainingStatusFilter === 'ALL' ? 'bg-navy-900 text-white border-navy-900' : 'bg-white border-slate-200 hover:border-navy-800 shadow-card'}">
+            <div class="text-[10.5px] font-bold uppercase ${uiState.trainingStatusFilter === 'ALL' ? 'text-blue-200' : 'text-slate-600'}">Horas Acumuladas</div>
+            <div class="font-display font-extrabold text-2xl sm:text-3xl mt-1 tabular-nums">${a.totalHoursAll}h</div>
+            <div class="text-[11px] mt-0.5 ${uiState.trainingStatusFilter === 'ALL' ? 'text-slate-300' : 'text-slate-600'}">Média ${a.avgHours}h · ${allLogs.length} registros</div>
+          </button>
+        </div>
+
+        <!-- Interactive 6-Month Executive Bar Chart -->
+        <div class="xl:col-span-6 bg-white rounded-2xl border border-slate-200/80 shadow-card p-4 sm:p-5 flex flex-col justify-between">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 class="font-display font-bold text-sm text-navy-900">Evolução Mensal de Treinamentos (Últimos 6 Meses)</h2>
+              <p class="text-[11px] text-slate-600">Clique em qualquer mês para filtrar toda a tabela e o histórico.</p>
+            </div>
+            ${uiState.trainingMonthFilter !== 'ALL' ? `
+              <button onclick="setTrainingDimFilter('trainingMonthFilter', 'ALL')" class="px-2.5 py-1 rounded-lg bg-navy-900 text-white font-mono text-[10.5px] font-bold">Mês: ${uiState.trainingMonthFilter} ✕</button>
+            ` : `<span class="text-[10.5px] font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">Horas × Pessoas</span>`}
+          </div>
+          <div class="grid grid-cols-6 gap-2 items-end h-32 pt-4">
+            ${monthStats.map(ms => {
+              const hPct = ms.totalHours > 0 ? Math.max(16, Math.round((ms.totalHours / maxMonthHours) * 100)) : 6;
+              const isSel = uiState.trainingMonthFilter === ms.key;
+              return `
+                <button onclick="setTrainingDimFilter('trainingMonthFilter', '${isSel ? 'ALL' : ms.key}')" class="flex flex-col items-center justify-end h-full group">
+                  <span class="font-mono font-extrabold text-[10.5px] mb-1 ${isSel ? 'text-fire-700' : (ms.totalHours > 0 ? 'text-navy-900' : 'text-slate-400')}">${ms.totalHours}h</span>
+                  <div class="w-full max-w-[44px] rounded-t-lg transition-all ${isSel ? 'bg-gradient-to-t from-fire-700 to-fire-500 shadow-fireGlow' : (ms.totalHours > 0 ? 'bg-gradient-to-t from-navy-900 to-blue-600 group-hover:from-emerald-700 group-hover:to-emerald-500' : 'bg-slate-200')}" style="height:${hPct}%"></div>
+                  <span class="mt-1.5 font-mono text-[10.5px] font-bold ${isSel ? 'text-fire-700' : 'text-slate-700'}">${ms.shortLabel}</span>
+                  <span class="text-[9.5px] text-slate-500">${ms.uniqueEmps} pess.</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Executive Explorer Card (4 Lenses + Multi-Dimension Filters) -->
+      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-card overflow-hidden">
+        <!-- 4 Lens Switcher Tabs -->
+        <div class="px-3 sm:px-5 pt-3 border-b border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1 overflow-x-auto max-w-full">
+            ${[
+              { id: 'overview', lbl: '📅 Matriz Mensal (Heatmap)' },
+              { id: 'by_dept', lbl: '🏢 Por Departamento' },
+              { id: 'by_role', lbl: '🎖️ Por Cargo' },
+              { id: 'timeline', lbl: `📋 Histórico Completo (${filteredLogs.length})` }
+            ].map(tab => `
+              <button onclick="setTrainingSubTab('${tab.id}')" aria-pressed="${uiState.trainingSubTab === tab.id}"
+                class="min-h-[40px] px-3.5 py-2 rounded-t-xl text-xs font-display font-bold border-b-2 transition whitespace-nowrap shrink-0 ${
+                  uiState.trainingSubTab === tab.id ? 'bg-white border-navy-900 text-navy-900 shadow-sm' : 'border-transparent text-slate-600 hover:text-navy-900'
+                }">${tab.lbl}</button>
+            `).join('')}
+          </div>
+          ${hasAnyFilter ? `
+            <button onclick="clearTrainingFilters()" class="mb-2 px-3 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-fire-700 font-bold text-[11px] whitespace-nowrap">
+              ✕ Limpar Filtros
+            </button>
+          ` : ''}
+        </div>
+
+        <!-- 5-Dimension Filter Strip: Mês · Departamento · Cargo · Funcionário · Busca -->
+        <div class="p-3.5 sm:p-4 border-b border-slate-100 bg-white grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 text-xs">
+          <select aria-label="Filtrar por mês" onchange="setTrainingDimFilter('trainingMonthFilter', this.value)" class="lg:col-span-2 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-navy-900">
+            <option value="ALL">Todos os Meses</option>
+            ${[...months].reverse().map(mo => `<option value="${mo.key}" ${uiState.trainingMonthFilter === mo.key ? 'selected' : ''}>Mês: ${mo.fullLabel}</option>`).join('')}
+          </select>
+          <select aria-label="Filtrar por departamento" onchange="setTrainingDimFilter('trainingDeptFilter', this.value)" class="lg:col-span-3 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-navy-900">
+            <option value="ALL">Todos os Departamentos</option>
+            ${SECTORS.map(s => `<option value="${s.id}" ${uiState.trainingDeptFilter === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+          </select>
+          <select aria-label="Filtrar por cargo" onchange="setTrainingDimFilter('trainingRoleFilter', this.value)" class="lg:col-span-2 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-navy-900">
+            <option value="ALL">Todos os Cargos</option>
+            ${distinctRoles.map(r => `<option value="${escapeHtml(r)}" ${uiState.trainingRoleFilter === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}
+          </select>
+          <select aria-label="Filtrar por funcionário" onchange="setTrainingDimFilter('trainingEmpFilter', this.value)" class="lg:col-span-2 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-navy-900">
+            <option value="ALL">Todos Funcionários</option>
+            ${a.members.map(m => `<option value="${m.id}" ${uiState.trainingEmpFilter === m.id ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')}
+          </select>
+          <input id="training-search-input" aria-label="Buscar por nome, cargo ou tema" type="text" value="${escapeHtml(uiState.trainingSearch)}" oninput="updateTrainingSearch(this.value)"
+            placeholder="Buscar nome, tema ou setor..."
+            class="sm:col-span-2 lg:col-span-3 min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white"/>
+        </div>
+
+        <!-- Active View Body -->
+        ${bodyHTML}
       </div>
     </div>
   `;
