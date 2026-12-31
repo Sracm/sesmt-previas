@@ -2370,7 +2370,10 @@ function sendTermoViaWhatsApp(deliveryId) {
   }
 
   const text = buildTermoWhatsAppMessage(delivery, emp);
-  const waUrl = `https://wa.me/${phoneDigits}?text=${encodeURIComponent(text)}`;
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  const waUrl = isMobile
+    ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(text)}`
+    : `https://web.whatsapp.com/send?phone=${phoneDigits}&text=${encodeURIComponent(text)}`;
 
   const now = new Date();
   delivery.whatsappSent = true;

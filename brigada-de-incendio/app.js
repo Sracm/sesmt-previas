@@ -1538,10 +1538,10 @@ function renderTeamView() {
 
               <!-- Actions -->
               <div class="grid grid-cols-2 gap-2">
-                <a href="tel:${m.phone.replace(/\D/g, '')}" class="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs flex items-center justify-center gap-1 transition">
-                  <span>📞 Ligar</span>
-                </a>
-                <button onclick="openLogTrainingModal('${m.id}')" class="min-h-[40px] px-3 py-2 rounded-xl bg-navy-900 hover:bg-emerald-600 text-white font-semibold text-xs transition">
+                <button type="button" onclick="openBrigadistaWhatsApp('${m.id}')" class="min-h-[44px] px-3 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366] border border-[#25D366]/50 text-emerald-900 hover:text-navy-950 font-display font-bold text-xs flex items-center justify-center gap-1.5 transition whitespace-nowrap">
+                  <span>💬 WhatsApp</span>
+                </button>
+                <button type="button" onclick="openLogTrainingModal('${m.id}')" class="min-h-[44px] px-3 py-2 rounded-xl bg-navy-900 hover:bg-emerald-700 text-white font-semibold text-xs transition whitespace-nowrap">
                   + Registrar Treino
                 </button>
               </div>
@@ -2613,6 +2613,43 @@ function openTrainingHistoryModal(brigId) {
   `;
 }
 
+function openBrigadistaWhatsApp(brigId) {
+  const b = appState.brigadistas.find(x => x.id === brigId);
+  if (!b) return;
+  const raw = String(b.phone || '').replace(/\D/g, '');
+  const digits = (raw.length === 10 || raw.length === 11) ? ('55' + raw) : raw;
+  if (digits.length < 12) {
+    showToast('Sem WhatsApp cadastrado', `Cadastre o celular de ${b.name} para enviar mensagem pelo WhatsApp Web.`, 'warning');
+    uiState.editingPhoneBrigId = b.id;
+    openPhonesManagerModal();
+    return;
+  }
+
+  const m = computeBrigadistaMetrics(b);
+  const sec = getSectorById(b.sectorId);
+  const firstName = (b.name || '').split(' ')[0];
+  let msg = '';
+  if (m.trainingStatus === 'SEM_TREINAMENTO') {
+    msg = `Olá, ${firstName}! Aqui é a Coordenação da Brigada de Incêndio · Expresso Planalto.\nIdentificamos que sua formação inicial NBR 14276 ainda está pendente (0h) no setor ${sec.shortName}. Podemos agendar seu treinamento obrigatório?`;
+  } else if (m.trainingStatus === 'ATRASADO') {
+    msg = `Olá, ${firstName}! Aqui é a Brigada de Incêndio · Expresso Planalto.\nSua reciclagem mensal NBR 14276 está há ${m.daysSinceLastTraining} dias sem registro (${m.totalHours}h acumuladas). Podemos confirmar sua presença na próxima turma?`;
+  } else {
+    msg = `Olá, ${firstName}! Contato da Brigada de Incêndio · Expresso Planalto (${sec.shortName} · Turno ${b.shift}).`;
+  }
+
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  const url = isMobile
+    ? `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`
+    : `https://web.whatsapp.com/send?phone=${digits}&text=${encodeURIComponent(msg)}`;
+
+  window.open(url, '_blank', 'noopener,noreferrer');
+  showToast(
+    `Abrindo ${isMobile ? 'WhatsApp' : 'WhatsApp Web'} · ${b.name}`,
+    `Mensagem pronta para ${b.phone} — basta confirmar o envio.`,
+    'success'
+  );
+}
+
 function openPhonesManagerModal() {
   const root = document.getElementById('modal-root');
   if (!root) return;
@@ -2684,11 +2721,18 @@ function openPhonesManagerModal() {
                       </button>
                     </div>
                   ` : `
-                    <div class="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
-                      <button onclick="startQuickPhoneEdit('${b.id}')" class="flex-1 sm:flex-none min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:border-navy-900 hover:bg-navy-900 hover:text-white text-slate-700 font-semibold text-[11px] transition whitespace-nowrap">
+                    <div class="flex flex-wrap items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
+                      <button onclick="openBrigadistaWhatsApp('${b.id}')" ${hasPhone ? '' : 'disabled'} class="min-h-[38px] px-3 py-1.5 rounded-lg border text-[11px] font-bold transition whitespace-nowrap ${
+                        hasPhone
+                          ? 'border-[#25D366]/60 bg-[#25D366]/15 hover:bg-[#25D366] text-emerald-900 hover:text-navy-950'
+                          : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                      }">
+                        💬 WhatsApp
+                      </button>
+                      <button onclick="startQuickPhoneEdit('${b.id}')" class="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:border-navy-900 hover:bg-navy-900 hover:text-white text-slate-700 font-semibold text-[11px] transition whitespace-nowrap">
                         ✏️ Editar Número
                       </button>
-                      <button onclick="deleteQuickPhone('${b.id}')" ${hasPhone ? '' : 'disabled'} class="flex-1 sm:flex-none min-h-[36px] px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition whitespace-nowrap ${
+                      <button onclick="deleteQuickPhone('${b.id}')" ${hasPhone ? '' : 'disabled'} class="min-h-[38px] px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition whitespace-nowrap ${
                         hasPhone
                           ? 'border-red-200 bg-fire-50 hover:bg-fire-600 text-fire-700 hover:text-white'
                           : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
