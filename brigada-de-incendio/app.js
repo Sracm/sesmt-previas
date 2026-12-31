@@ -430,7 +430,7 @@ function renderDashboardView() {
               <span class="whitespace-nowrap">ABNT NBR 14276 · NR-23</span>
             </div>
             <h1 class="font-display font-extrabold text-xl sm:text-2xl lg:text-[26px] tracking-tight leading-tight text-balance">
-              Segurança Patrimonial, Gêmeo Digital 3D &amp; Prontidão Operacional
+              Segurança Patrimonial &amp; Prontidão Operacional
             </h1>
             <p class="text-xs sm:text-sm text-slate-200 mt-1.5 max-w-2xl leading-relaxed">
               Proteção da frota, auditoria contínua de extintores e sistemas preventivos, gestão da brigada por turno e acionamento imediato de protocolo de emergência.
