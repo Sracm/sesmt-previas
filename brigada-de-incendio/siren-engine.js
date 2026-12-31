@@ -320,11 +320,31 @@ const SirenEngine = (() => {
     clearAudioNodes();
   }
 
+  function unlockSilent() {
+    const audioCtx = ensureContext();
+    if (!audioCtx) return false;
+    try {
+      const buf = audioCtx.createBuffer(1, 1, audioCtx.sampleRate || 22050);
+      const src = audioCtx.createBufferSource();
+      const g = audioCtx.createGain();
+      g.gain.value = 0;
+      src.buffer = buf;
+      src.connect(g);
+      g.connect(audioCtx.destination);
+      src.start(0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function testShort(mode = 'cbm_truck', durationMs = 4200) {
-    start(mode);
+    const ok = start(mode);
+    if (!ok) return false;
     stopTimeout = setTimeout(() => {
       stop();
     }, durationMs);
+    return true;
   }
 
   function playing() {
@@ -335,5 +355,5 @@ const SirenEngine = (() => {
     return currentMode;
   }
 
-  return { start, stop, testShort, playing, getMode };
+  return { start, stop, testShort, unlockSilent, playing, getMode };
 })();

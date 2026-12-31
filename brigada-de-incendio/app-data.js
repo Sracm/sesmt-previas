@@ -452,13 +452,62 @@ function buildInitialDrills() {
   ];
 }
 
+// ============================================================================
+// CONFORMIDADE CORPORATIVA — AVCB/CLCB, PREVENTIVOS, MÓDULOS NBR & CONTATOS
+// ============================================================================
+const BUILDING_LICENSE = {
+  avcbNumber: 'AVCB-2026/04892-CBM',
+  issuer: 'CBM · Corpo de Bombeiros',
+  issuedAt: addDaysISO(-240),
+  expiresAt: addDaysISO(125),
+  areaM2: '6.450 m²',
+  riskClass: 'Garagem Frota Pesada · Risco Alto (Diesel + Oficina)',
+  paeRevision: 'PAE Rev. 04 · 3 Turnos',
+  rtName: 'Eng. Ricardo Nogueira / TST Adriana Silva',
+  rtReg: 'CREA 18492/D · MTE 0041928',
+  secondaryAssemblyPoint: 'Estacionamento Externo Portão Oeste (alternativo conforme direção do vento)'
+};
+
+const NBR_TRAINING_MODULES = [
+  { code: 'M01', title: 'M01 · Combate a Incêndio & Classes A-B-C (Teoria + Prática)' },
+  { code: 'M02', title: 'M02 · Espuma AFFF & Emergência em Abastecimento Diesel' },
+  { code: 'M03', title: 'M03 · Risco Elétrico, Subestação & Baterias 24V (NR-10)' },
+  { code: 'M04', title: 'M04 · Operação de Hidrantes, Mangueiras & Esguicho Regulável' },
+  { code: 'M05', title: 'M05 · Abandono de Área, Varredura & Apoio a PCD' },
+  { code: 'M06', title: 'M06 · Alarme, Comunicação de Emergência & Cortes (Diesel/Energia)' },
+  { code: 'M07', title: 'M07 · Primeiros Socorros (APH), RCP & Uso do DEA' },
+  { code: 'M08', title: 'M08 · Inspeção Mensal de Extintores e Sistemas Preventivos' }
+];
+
+const EXTERNAL_EMERGENCY_CONTACTS = [
+  { id: 'ec-cbm', name: 'Corpo de Bombeiros', role: 'Incêndio & Resgate', phone: '193', color: 'fire', note: 'Informar garagem de ônibus + tanque de diesel' },
+  { id: 'ec-samu', name: 'SAMU', role: 'Emergência Médica', phone: '192', color: 'rose', note: 'Queimaduras, inalação de fumaça ou trauma' },
+  { id: 'ec-dc', name: 'Defesa Civil', role: 'Risco Estrutural', phone: '199', color: 'amber', note: 'Ocorrências climáticas severas' },
+  { id: 'ec-ene', name: 'Concessionária Energia', role: 'Subestação / Alta Tensão', phone: '08000610196', displayPhone: '0800-061-0196', color: 'amber', note: 'Emergência na rede / transformador NR-10' },
+  { id: 'ec-amb', name: 'Emergência Ambiental', role: 'Contenção Diesel', phone: '08007200193', displayPhone: '0800-720-0193', color: 'sky', note: 'Derramamento fora da bacia de contenção' },
+  { id: 'ec-hosp', name: 'Hospital Referência', role: 'Pronto-Socorro Trauma', phone: '6133486000', displayPhone: '(61) 3348-6000', color: 'emerald', note: 'Rota rápida via Portão Principal' },
+  { id: 'ec-cco', name: 'CCO / Portaria 24h', role: 'Abertura de Portões CBM', phone: '6133402000', displayPhone: '(61) 3340-2000', color: 'navy', note: 'Liberar entrada imediata para viaturas' }
+];
+
+function buildInitialPreventiveSystems() {
+  return [
+    { id: 'prev-h1', code: 'H1/H2', name: 'Hidrantes, Bomba Jockey & Reserva LGE', norm: 'NBR 13714', sectorId: 'sec-aba', status: 'OK', lastCheck: addDaysISO(-12), nextDue: addDaysISO(18), note: 'Pressão normal, chaves Storz e esguichos conferidos.' },
+    { id: 'prev-mng', code: 'MNG', name: 'Mangueiras 1½" (Aduchamento & Teste Hidro)', norm: 'NBR 12779', sectorId: 'sec-ofi', status: 'OK', lastCheck: addDaysISO(-15), nextDue: addDaysISO(15), note: '4 lances de 15m secos e aduchados corretamente.' },
+    { id: 'prev-ilu', code: 'ILU', name: 'Iluminação de Emergência (Autonomia ≥1h)', norm: 'NBR 10898', sectorId: 'sec-ofi', status: 'OK', lastCheck: addDaysISO(-10), nextDue: addDaysISO(20), note: 'Teste mensal de autonomia concluído nas rotas S1–S4.' },
+    { id: 'prev-ala', code: 'ALA', name: 'Central de Alarme, Botoeiras & Sirene Física', norm: 'NBR 17240', sectorId: 'sec-adm', status: 'OK', lastCheck: addDaysISO(-8), nextDue: addDaysISO(22), note: 'Bateria 24V da central sem falhas.' },
+    { id: 'prev-crt', code: 'CRT', name: 'Corte de Diesel (Ilha) & Chave Geral Elétrica', norm: 'NR-10 / NR-20', sectorId: 'sec-ele', status: 'OK', lastCheck: addDaysISO(-14), nextDue: addDaysISO(16), note: 'Botoeiras sinalizadas e desobstruídas.' },
+    { id: 'prev-aph', code: 'APH', name: 'Kit Brigada, Prancha Rígida & DEA', norm: 'NBR 14276', sectorId: 'sec-adm', status: 'ATENCAO', lastCheck: addDaysISO(-26), nextDue: addDaysISO(4), note: 'Conferir validade das pás do DEA nos próximos 4 dias.' }
+  ];
+}
+
 function buildInitialBrigadeState() {
   return {
-    version: 1,
+    version: 2,
     customFloorplanDataUrl: null,
     extinguishers: buildInitialExtinguishers(),
     brigadistas: buildInitialBrigadistas(),
-    drills: buildInitialDrills()
+    drills: buildInitialDrills(),
+    preventiveSystems: buildInitialPreventiveSystems()
   };
 }
 
@@ -468,6 +517,9 @@ function loadBrigadeState() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.brigadistas) && Array.isArray(parsed.extinguishers)) {
+        if (!Array.isArray(parsed.preventiveSystems)) {
+          parsed.preventiveSystems = buildInitialPreventiveSystems();
+        }
         return parsed;
       }
     }
@@ -600,6 +652,23 @@ function computeBrigadeAnalytics(state) {
     ? Number((((extEvaluated.length - extCriticos.length) / extEvaluated.length) * 100).toFixed(1))
     : 100;
 
+  // Matriz Real Setor × Turno (Manhã / Tarde / Noite — ABNT NBR 14276)
+  const shifts = ['Manhã', 'Tarde', 'Noite'];
+  const shiftMatrix = SECTORS.map(sec => {
+    const perShift = {};
+    shifts.forEach(sh => {
+      const list = members.filter(m => m.sectorId === sec.id && m.shift === sh);
+      const aptosSh = list.filter(m => m.isAptoNBR);
+      const zeroSh = list.filter(m => m.trainingStatus === 'SEM_TREINAMENTO');
+      perShift[sh] = { total: list.length, aptos: aptosSh.length, zero: zeroSh.length };
+    });
+    return { ...sec, perShift };
+  });
+
+  // AVCB Status
+  const avcbDaysLeft = diffDaysFromToday(BUILDING_LICENSE.expiresAt);
+  const avcbStatus = avcbDaysLeft <= 0 ? 'VENCIDO' : avcbDaysLeft <= 60 ? 'RENOVAR' : 'VIGENTE';
+
   // Índice de Prontidão Geral (40% Cobertura NBR + 35% Treinamento Em Dia + 25% Extintores)
   const readinessIndex = Number((nbrCoverageRate * 0.40 + trainingComplianceRate * 0.35 + extHealthRate * 0.25).toFixed(1));
   const criticalAlertsTotal = semTreino.length + atrasados.length + extCriticos.length + extAlerta30.length;
@@ -614,6 +683,9 @@ function computeBrigadeAnalytics(state) {
     totalHoursAll,
     avgHours,
     sectorStats,
+    shiftMatrix,
+    avcbDaysLeft,
+    avcbStatus,
     totalNbrRequired,
     nbrCoverageRate,
     trainingComplianceRate,

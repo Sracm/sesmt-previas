@@ -17,14 +17,19 @@ const Floorplan3D = (() => {
   let cur = { theta: -0.44, phi: 0.88, radius: 88, tx: 0, tz: 2 };
   let goal = { theta: -0.44, phi: 0.88, radius: 88, tx: 0, tz: 2 };
   let autoRotate = false;
+  let cinemaDrift = true;
   let emergencyNightMode = false;
   let showLabels = true;
+  let fireSimActive = false;
+  let fireSimSectorId = 'sec-aba';
+  const prefersReducedMotion = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  // Pointer & hover state
+  // Pointer, pinch & hover state
   let isDragging = false;
   let dragMoved = false;
   let lastX = 0;
   let lastY = 0;
+  let pinchDist = 0;
   let hoveredId = null;
 
   // Scene references
@@ -35,9 +40,34 @@ const Floorplan3D = (() => {
   let pulsingRings = [];
   let routeArrows = [];
   let beaconBeam = null;
+  let selectedHalo = null;
   let lights = {};
+  let emergencyExitLights = [];
+  let gridHelperDay = null;
+  let gridHelperNight = null;
+  let fireSimGroup = null;
+  let fireParticles = [];
+  let fireRadarRing = null;
+  let firePointLight = null;
   let onSelectCallback = null;
   let hoverTooltipEl = null;
+
+  const SECTOR_CAMERA_TARGETS = {
+    'sec-aba': { theta: 0.42, phi: 0.96, radius: 56, tx: 26, tz: -4 },
+    'sec-ofi': { theta: -0.18, phi: 0.92, radius: 54, tx: -5, tz: -14 },
+    'sec-ele': { theta: -0.30, phi: 0.92, radius: 48, tx: -4, tz: 6 },
+    'sec-alm': { theta: -0.58, phi: 0.92, radius: 52, tx: -30, tz: -14 },
+    'sec-adm': { theta: -0.52, phi: 0.90, radius: 50, tx: -30, tz: 6 },
+    'pe':      { theta: -0.15, phi: 0.96, radius: 52, tx: -2, tz: 24 }
+  };
+
+  const SECTOR_FIRE_ORIGINS = {
+    'sec-aba': { sx: 725, sy: 148 }, // Ilha Diesel
+    'sec-ofi': { sx: 450, sy: 172 }, // Vala de Óleo Oficina
+    'sec-ele': { sx: 524, sy: 384 }, // Subestação NR-10
+    'sec-alm': { sx: 252, sy: 146 }, // Pilha de Pneus Almoxarifado
+    'sec-adm': { sx: 135, sy: 366 }  // Rack TI / CCO
+  };
 
   function pctToWorld(xPct, yPct) {
     return {
@@ -406,9 +436,39 @@ const Floorplan3D = (() => {
     topDeck.receiveShadow = true;
     scene.add(topDeck);
 
+    // Subtle Architectural Horizon Grid (Day & Futuristic Night Cyber Grid)
+    gridHelperDay = new THREE.GridHelper(220, 44, 0xCBD5E1, 0xDCE4EE);
+    gridHelperDay.position.y = -2.22;
+    scene.add(gridHelperDay);
+    gridHelperNight = new THREE.GridHelper(220, 44, 0x1D4ED8, 0x0F2557);
+    gridHelperNight.position.y = -2.22;
+    gridHelperNight.visible = emergencyNightMode;
+    scene.add(gridHelperNight);
+
     // 2. Building & Sectors
     const building = new THREE.Group();
     scene.add(building);
+
+    // Cutaway Industrial Steel Portal Columns & Open-Web Roof Beams (Modern BIM Aesthetic)
+    const steelColMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.65, roughness: 0.35 });
+    const trussMat = new THREE.MeshStandardMaterial({ color: 0x475569, transparent: true, opacity: 0.24, metalness: 0.5, roughness: 0.4 });
+    [75, 312, 587, 945].forEach(sx => {
+      [42, 265, 460].forEach(sy => {
+        const p = svgToWorld(sx, sy);
+        const col = new THREE.Mesh(new THREE.BoxGeometry(0.62, 6.4, 0.62), steelColMat);
+        col.position.set(p.x, 3.4, p.z);
+        col.castShadow = true;
+        building.add(col);
+      });
+    });
+    [42, 265].forEach(sy => {
+      const pL = svgToWorld(75, sy);
+      const pR = svgToWorld(945, sy);
+      const span = pR.x - pL.x;
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(span, 0.28, 0.26), trussMat);
+      beam.position.set((pL.x + pR.x) / 2, 6.55, pL.z);
+      building.add(beam);
+    });
 
     // External Asphalt Driveway + Green Safety Plaza Strip
     const road = new THREE.Mesh(
@@ -534,11 +594,19 @@ const Floorplan3D = (() => {
     });
     const canopy = new THREE.Mesh(
       new THREE.BoxGeometry(15.2, 0.48, 6.0),
-      new THREE.MeshStandardMaterial({ color: 0xDC2626, transparent: true, opacity: 0.72, roughness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: 0xDC2626, transparent: true, opacity: 0.78, roughness: 0.28, metalness: 0.2 })
     );
     canopy.position.set(ilhaPos.x, 5.45, ilhaPos.z);
     canopy.castShadow = true;
     building.add(canopy);
+
+    // Under-canopy architectural LED strip
+    const canopyLed = new THREE.Mesh(
+      new THREE.BoxGeometry(14.4, 0.1, 0.35),
+      new THREE.MeshBasicMaterial({ color: 0xF8FAFC })
+    );
+    canopyLed.position.set(ilhaPos.x, 5.18, ilhaPos.z);
+    building.add(canopyLed);
 
     // Cylindrical Horizontal Diesel Tank inside Concrete Containment Dike
     const tankPos = svgToWorld(877, 166);
@@ -885,23 +953,83 @@ const Floorplan3D = (() => {
       layers[k].visible = Boolean(layerFlags[k]);
       scene.add(layers[k]);
     });
+
+    // 9. EMERGENCY EXIT GREEN POINT LIGHTS (ignite in Night Mode & Fire Sim!)
+    emergencyExitLights = [];
+    exits.forEach(ex => {
+      const pos = pctToWorld(ex.x, ex.y);
+      const pl = new THREE.PointLight(0x22C55E, emergencyNightMode ? 2.2 : 0, 22, 1.8);
+      pl.position.set(pos.x, 4.6, pos.z);
+      scene.add(pl);
+      emergencyExitLights.push(pl);
+    });
+    const peLight = new THREE.PointLight(0x4ADE80, emergencyNightMode ? 2.8 : 0, 28, 1.6);
+    peLight.position.set(pePos.x, 6.5, pePos.z);
+    scene.add(peLight);
+    emergencyExitLights.push(peLight);
+
+    // 10. VOLUMETRIC 3D FIRE / INCIDENT SIMULATION GROUP (toggleable via HUD!)
+    fireSimGroup = new THREE.Group();
+    fireSimGroup.visible = fireSimActive;
+    fireParticles = [];
+    for (let i = 0; i < 22; i++) {
+      const isSmoke = i >= 13;
+      const geo = isSmoke ? new THREE.DodecahedronGeometry(0.95, 1) : new THREE.ConeGeometry(0.62, 2.2, 7);
+      const mat = new THREE.MeshBasicMaterial({
+        color: isSmoke ? 0x334155 : (i % 2 === 0 ? 0xF97316 : 0xFACC15),
+        transparent: true,
+        opacity: isSmoke ? 0.42 : 0.86,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      const angle = (i / 22) * Math.PI * 2;
+      const rad = isSmoke ? (0.8 + (i % 4) * 0.45) : (0.35 + (i % 3) * 0.45);
+      fireSimGroup.add(mesh);
+      fireParticles.push({ mesh, isSmoke, angle, rad, speed: isSmoke ? 1.15 : 2.6, phase: i * 0.43 });
+    }
+    fireRadarRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.2, 3.1, 36),
+      new THREE.MeshBasicMaterial({ color: 0xEF4444, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false })
+    );
+    fireRadarRing.rotation.x = -Math.PI / 2;
+    fireRadarRing.position.y = 0.42;
+    fireSimGroup.add(fireRadarRing);
+
+    firePointLight = new THREE.PointLight(0xFF4500, 0, 42, 1.5);
+    firePointLight.position.set(0, 4.5, 0);
+    fireSimGroup.add(firePointLight);
+
+    positionFireSim(fireSimSectorId);
+    scene.add(fireSimGroup);
+  }
+
+  function positionFireSim(sectorId) {
+    if (!fireSimGroup) return;
+    const orig = SECTOR_FIRE_ORIGINS[sectorId] || SECTOR_FIRE_ORIGINS['sec-aba'];
+    const p = svgToWorld(orig.sx, orig.sy);
+    fireSimGroup.position.set(p.x, 0.35, p.z);
   }
 
   function applyThemeLighting() {
     if (!scene || !lights.hemi || !lights.dir) return;
     if (emergencyNightMode) {
-      scene.background = new THREE.Color(0x071024);
-      scene.fog = new THREE.Fog(0x071024, 120, 230);
-      lights.hemi.intensity = 0.26;
-      lights.dir.intensity = 0.24;
-      lights.rim.intensity = 0.55;
+      scene.background = new THREE.Color(0x060E20);
+      scene.fog = new THREE.Fog(0x060E20, 115, 225);
+      lights.hemi.intensity = 0.24;
+      lights.dir.intensity = 0.22;
+      lights.rim.intensity = 0.62;
     } else {
       scene.background = new THREE.Color(0xEEF2F6);
       scene.fog = new THREE.Fog(0xEEF2F6, 130, 240);
-      lights.hemi.intensity = 0.92;
-      lights.dir.intensity = 0.85;
-      lights.rim.intensity = 0.25;
+      lights.hemi.intensity = 0.94;
+      lights.dir.intensity = 0.88;
+      lights.rim.intensity = 0.28;
     }
+    if (gridHelperDay) gridHelperDay.visible = !emergencyNightMode;
+    if (gridHelperNight) gridHelperNight.visible = emergencyNightMode;
+    emergencyExitLights.forEach((pl, idx) => {
+      pl.intensity = emergencyNightMode ? (idx === emergencyExitLights.length - 1 ? 2.8 : 2.2) : 0;
+    });
   }
 
   function updateCameraPosition() {
@@ -951,6 +1079,14 @@ const Floorplan3D = (() => {
     };
 
     const onDown = (e) => {
+      cinemaDrift = false;
+      if (e.touches && e.touches.length === 2) {
+        isDragging = false;
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchDist = Math.hypot(dx, dy);
+        return;
+      }
       isDragging = true;
       dragMoved = false;
       const pt = e.touches ? e.touches[0] : e;
@@ -960,6 +1096,16 @@ const Floorplan3D = (() => {
     };
 
     const onMove = (e) => {
+      if (e.touches && e.touches.length === 2) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.hypot(dx, dy);
+        if (pinchDist > 0) {
+          goal.radius = Math.max(36, Math.min(138, goal.radius - (dist - pinchDist) * 0.22));
+        }
+        pinchDist = dist;
+        return;
+      }
       const pt = e.touches ? e.touches[0] : e;
       if (!isDragging) {
         if (!e.touches) updateHover(pt.clientX, pt.clientY);
@@ -976,6 +1122,7 @@ const Floorplan3D = (() => {
     };
 
     const onUp = (e) => {
+      pinchDist = 0;
       if (!isDragging) return;
       isDragging = false;
       dom.style.cursor = 'grab';
@@ -993,6 +1140,7 @@ const Floorplan3D = (() => {
     };
 
     const onWheel = (e) => {
+      cinemaDrift = false;
       e.preventDefault();
       goal.radius = Math.max(36, Math.min(138, goal.radius + (e.deltaY > 0 ? 7 : -7)));
     };
@@ -1021,6 +1169,20 @@ const Floorplan3D = (() => {
     if (renderer && renderer.domElement && renderer.domElement._cleanup3d) {
       renderer.domElement._cleanup3d();
     }
+    if (scene) {
+      scene.traverse(obj => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach(m => {
+            if (m && m.dispose && !(itaquaBusMaterialsCache && itaquaBusMaterialsCache.includes(m))) {
+              if (m.map && m.map.dispose) m.map.dispose();
+              m.dispose();
+            }
+          });
+        }
+      });
+    }
     if (renderer) {
       renderer.dispose();
       renderer = null;
@@ -1029,6 +1191,13 @@ const Floorplan3D = (() => {
     camera = null;
     mountEl = null;
     hoverTooltipEl = null;
+    emergencyExitLights = [];
+    fireSimGroup = null;
+    fireParticles = [];
+    fireRadarRing = null;
+    firePointLight = null;
+    beaconBeam = null;
+    selectedHalo = null;
   }
 
   function mount(containerId, config) {
@@ -1077,8 +1246,9 @@ const Floorplan3D = (() => {
     lights.dir = new THREE.DirectionalLight(0xFFFBF2, 0.85);
     lights.dir.position.set(44, 78, 48);
     lights.dir.castShadow = true;
-    lights.dir.shadow.mapSize.width = 2048;
-    lights.dir.shadow.mapSize.height = 2048;
+    const shadowRes = window.innerWidth < 1024 ? 1024 : 2048;
+    lights.dir.shadow.mapSize.width = shadowRes;
+    lights.dir.shadow.mapSize.height = shadowRes;
     lights.dir.shadow.camera.left = -64;
     lights.dir.shadow.camera.right = 64;
     lights.dir.shadow.camera.top = 52;
@@ -1090,6 +1260,7 @@ const Floorplan3D = (() => {
     lights.rim.position.set(-50, 35, -45);
     scene.add(lights.rim);
 
+    cinemaDrift = !prefersReducedMotion;
     applyThemeLighting();
     buildSceneContent(config);
     bindControls(renderer.domElement);
@@ -1099,18 +1270,24 @@ const Floorplan3D = (() => {
       animId = requestAnimationFrame(animate);
       const t = (now - startClock) * 0.001;
 
-      if (autoRotate && !isDragging) {
-        goal.theta += 0.0042;
+      if (!prefersReducedMotion && !isDragging) {
+        if (autoRotate) {
+          goal.theta += 0.0042;
+        } else if (cinemaDrift) {
+          goal.theta += 0.00085;
+        }
       }
 
       updateCameraPosition();
 
-      // Pulse critical rings smoothly
-      pulsingRings.forEach(item => {
-        const s = 1 + 0.28 * Math.sin(t * 4.2 + item.phase);
-        item.mesh.scale.set(s, s, 1);
-        item.mesh.material.opacity = 0.5 + 0.45 * Math.sin(t * 4.2 + item.phase);
-      });
+      // Pulse critical rings smoothly (paused on prefers-reduced-motion)
+      if (!prefersReducedMotion) {
+        pulsingRings.forEach(item => {
+          const s = 1 + 0.28 * Math.sin(t * 4.2 + item.phase);
+          item.mesh.scale.set(s, s, 1);
+          item.mesh.material.opacity = 0.5 + 0.45 * Math.sin(t * 4.2 + item.phase);
+        });
+      }
 
       // Gentle hover elevation on hovered extinguisher
       Object.keys(extGroupsById).forEach(id => {
@@ -1119,13 +1296,40 @@ const Floorplan3D = (() => {
       });
 
       // Animate 3D directional chevrons flowing along escape routes
-      routeArrows.forEach(item => {
-        const u = (t * 0.20 + item.offset) % 1;
-        const p = item.curve.getPointAt(u);
-        const tan = item.curve.getTangentAt(u);
-        item.mesh.position.set(p.x, 0.58, p.z);
-        item.mesh.rotation.y = Math.atan2(tan.x, tan.z);
-      });
+      if (!prefersReducedMotion) {
+        routeArrows.forEach(item => {
+          const u = (t * 0.20 + item.offset) % 1;
+          const p = item.curve.getPointAt(u);
+          const tan = item.curve.getTangentAt(u);
+          item.mesh.position.set(p.x, 0.58, p.z);
+          item.mesh.rotation.y = Math.atan2(tan.x, tan.z);
+        });
+      }
+
+      // Animate volumetric 3D fire & radar wave when Fire Simulation is active
+      if (fireSimGroup && fireSimActive) {
+        fireParticles.forEach(fp => {
+          const cycle = (t * fp.speed * 0.45 + fp.phase) % 1;
+          const yOff = fp.isSmoke ? (2.2 + cycle * 6.8) : (0.9 + cycle * 3.1);
+          const swirl = fp.angle + t * (fp.isSmoke ? 0.6 : 1.8);
+          const r = fp.rad * (fp.isSmoke ? (0.7 + cycle * 1.4) : (1.1 - cycle * 0.6));
+          fp.mesh.position.set(Math.cos(swirl) * r, yOff, Math.sin(swirl) * r);
+          const sc = fp.isSmoke ? (0.65 + cycle * 1.1) : (1.15 - cycle * 0.75);
+          fp.mesh.scale.set(sc, sc * (fp.isSmoke ? 0.9 : 1.35), sc);
+          fp.mesh.material.opacity = fp.isSmoke ? (0.45 * (1 - cycle)) : (0.9 * (1 - cycle * 0.65));
+        });
+        if (fireRadarRing) {
+          const rw = (t * 0.95) % 1;
+          const rs = 0.8 + rw * 3.2;
+          fireRadarRing.scale.set(rs, rs, 1);
+          fireRadarRing.material.opacity = 0.85 * (1 - rw);
+        }
+        if (firePointLight) {
+          firePointLight.intensity = 3.2 + 1.4 * Math.sin(t * 14);
+        }
+      } else if (firePointLight) {
+        firePointLight.intensity = 0;
+      }
 
       if (beaconBeam) {
         beaconBeam.rotation.y = t * 0.8;
@@ -1149,6 +1353,7 @@ const Floorplan3D = (() => {
 
   function setPreset(preset) {
     autoRotate = false;
+    cinemaDrift = false;
     if (preset === 'iso') {
       goal = { theta: -0.44, phi: 0.88, radius: 88, tx: 0, tz: 2 };
     } else if (preset === 'top') {
@@ -1158,21 +1363,83 @@ const Floorplan3D = (() => {
     }
   }
 
+  function focusSector(sectorId) {
+    const tgt = SECTOR_CAMERA_TARGETS[sectorId];
+    if (!tgt) return;
+    autoRotate = false;
+    cinemaDrift = false;
+    goal = { ...tgt };
+  }
+
   function focusExtinguisher(extId) {
     const entry = extGroupsById[extId];
     if (!entry) return;
     autoRotate = false;
+    cinemaDrift = false;
     goal.tx = entry.worldPos.x;
     goal.tz = entry.worldPos.z;
-    goal.radius = 48;
+    goal.radius = 46;
     goal.phi = 0.86;
+    // Ajusta ângulo horizontal para evitar paredes/ônibus bloqueando a visão
+    goal.theta = entry.worldPos.x > 10 ? 0.45 : -0.42;
+  }
+
+  // Atualiza feixe luminoso sem remontar o WebGL!
+  function setSelected(kind, id) {
+    if (beaconBeam && beaconBeam.parent) {
+      beaconBeam.parent.remove(beaconBeam);
+      beaconBeam = null;
+    }
+    if (kind === 'ext' && extGroupsById[id]) {
+      const entry = extGroupsById[id];
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 1.5, 11.5, 20, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0x38BDF8,
+          transparent: true,
+          opacity: 0.26,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        })
+      );
+      beam.position.y = 5.8;
+      entry.group.add(beam);
+      beaconBeam = beam;
+      focusExtinguisher(id);
+    }
+  }
+
+  function toggleFireSim(sectorId = null) {
+    fireSimActive = !fireSimActive;
+    if (sectorId) fireSimSectorId = sectorId;
+    if (fireSimGroup) {
+      positionFireSim(fireSimSectorId);
+      fireSimGroup.visible = fireSimActive;
+    }
+    if (fireSimActive) {
+      emergencyNightMode = true;
+      applyThemeLighting();
+      focusSector(fireSimSectorId);
+    } else {
+      emergencyNightMode = false;
+      applyThemeLighting();
+    }
+    return fireSimActive;
+  }
+
+  function setLayerFlags(flags) {
+    Object.keys(layers).forEach(k => {
+      if (typeof flags[k] === 'boolean') layers[k].visible = flags[k];
+    });
   }
 
   function zoom(delta) {
+    cinemaDrift = false;
     goal.radius = Math.max(36, Math.min(138, goal.radius + delta));
   }
 
   function toggleAutoRotate() {
+    cinemaDrift = false;
     autoRotate = !autoRotate;
     return autoRotate;
   }
@@ -1192,14 +1459,18 @@ const Floorplan3D = (() => {
   }
 
   function getFlags() {
-    return { autoRotate, emergencyNightMode, showLabels };
+    return { autoRotate, emergencyNightMode, showLabels, fireSimActive, fireSimSectorId };
   }
 
   return {
     mount,
     unmount,
     setPreset,
+    focusSector,
     focusExtinguisher,
+    setSelected,
+    setLayerFlags,
+    toggleFireSim,
     zoom,
     toggleAutoRotate,
     toggleEmergencyNight,
