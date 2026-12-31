@@ -1536,8 +1536,8 @@ function updateScanOverlayDOM() {
       ? '2/4 · 1º Face ID — Capturando foto para cadastro do colaborador...'
       : '2/4 · Mapeamento vetorial — Comparando com foto cadastrada...',
     3: isFirstFace
-      ? '3/4 · Cadastro biométrico & foto facial aprovados (99,4%)!'
-      : '3/4 · Match Facial Aprovado — Confiança 99,4%!',
+      ? '3/4 · Cadastro biométrico & foto facial aprovados!'
+      : '3/4 · Reconhecimento Facial Aprovado!',
     4: '4/4 · Selo SHA-256 gerado · Enviando Termo WhatsApp & E-mail...'
   };
   if (bar) bar.style.width = `${uiState.deliveryScanProgress}%`;
@@ -2436,7 +2436,7 @@ function renderOfficialTermoHTML(delivery, emp) {
             </div>
           `}
           <div class="min-w-0">
-            <div class="text-xs font-display font-extrabold text-emerald-800">SELO BIOMÉTRICO FACE ID APROVADO · MATCH ${delivery.biometriaScore}%</div>
+            <div class="text-xs font-display font-extrabold text-emerald-800">SELO BIOMÉTRICO FACE ID APROVADO</div>
             <div class="text-[11px] text-slate-600">Liveness Check: <strong class="text-emerald-700">APROVADO</strong> · Assinante: ${escapeHtml(delivery.employeeNameSnapshot)}</div>
             <div class="text-[10px] font-mono text-slate-500 mt-1 break-all">SHA-256: ${delivery.biometriaHash}</div>
           </div>
@@ -2542,7 +2542,7 @@ function renderEmailPreviewHTML(delivery, emp) {
         </div>
 
         <p>Prezado(a) <strong>${escapeHtml(emp.name)}</strong> (Matrícula ${emp.matricula}),</p>
-        <p>Confirmamos o recebimento dos Equipamentos de Proteção Individual (EPIs) vinculados ao seu cargo de <strong>${escapeHtml(delivery.roleNameSnapshot)}</strong> (${escapeHtml(delivery.departmentNameSnapshot)}), validado presencialmente por <strong>Face ID (${delivery.biometriaScore}%)</strong> junto à técnica <strong>${escapeHtml(delivery.deliveredBy)}</strong>.</p>
+        <p>Confirmamos o recebimento dos Equipamentos de Proteção Individual (EPIs) vinculados ao seu cargo de <strong>${escapeHtml(delivery.roleNameSnapshot)}</strong> (${escapeHtml(delivery.departmentNameSnapshot)}), validado presencialmente por <strong>Face ID</strong> junto à técnica <strong>${escapeHtml(delivery.deliveredBy)}</strong>.</p>
 
         <div class="rounded-xl border border-slate-200 overflow-x-auto">
           <table class="w-full text-left text-[11px] sm:text-[11.5px]">
@@ -4230,7 +4230,7 @@ function renderIntegrationView() {
                 <ul class="mt-2 space-y-1 text-xs text-slate-600">
                   <li>• Filtro automático pela Matriz NR-06</li>
                   <li>• Alerta de reposição precoce + DDS</li>
-                  <li>• Liveness 3D + Match Facial (&gt;98%)</li>
+                  <li>• Liveness 3D + Validação Facial</li>
                 </ul>
               </div>
 
