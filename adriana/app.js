@@ -2264,6 +2264,9 @@ function renderDeliveryView() {
           </div>
         </div>
         <div class="grid grid-cols-1 min-[420px]:flex flex-wrap items-center gap-2 shrink-0 w-full lg:w-auto">
+          <button onclick="sendTermoViaWhatsApp('${completedDelivery.id}')" class="min-h-[42px] sm:min-h-0 justify-center px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-navy-950 font-display font-extrabold text-xs flex items-center gap-1.5 shadow-md transition whitespace-nowrap">
+            <span>💬 Enviar Termo WhatsApp</span>
+          </button>
           <button onclick="printTermoById('${completedDelivery.id}')" class="min-h-[42px] sm:min-h-0 justify-center px-4 py-2 rounded-xl bg-white text-emerald-900 hover:bg-emerald-50 font-display font-bold text-xs flex items-center gap-1.5 shadow-sm transition whitespace-nowrap">
             <span>🖨️ Imprimir / PDF</span>
           </button>
@@ -2311,6 +2314,94 @@ function renderDeliveryView() {
       </div>
     </div>
   `;
+}
+
+// ============================================================================
+// ENVIO REAL DO TERMO DE RESPONSABILIDADE VIA WHATSAPP + EDIÇÃO DE CONTATO
+// ============================================================================
+function normalizeBrazilWhatsApp(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10 || digits.length === 11) return '55' + digits;
+  return digits;
+}
+
+function buildTermoWhatsAppMessage(delivery, emp) {
+  const totalQty = delivery.items.reduce((acc, i) => acc + i.qty, 0);
+  const itemsBlock = delivery.items.map(it =>
+    `• *[${it.code}] ${it.name}*\n  C.A.: ${it.ca} | Qtd: ${it.qty} un. | Entrega: ${formatDateBR(it.deliveredAt)} | Validade: ${formatDateBR(it.expiresAt)}\n  Motivo: ${getMotivoLabel(it.motivo)}`
+  ).join('\n');
+
+  return [
+    `🛡️ *EXPRESSO PLANALTO · SESMT i9*`,
+    `*TERMO DIGITAL DE ENTREGA E RESPONSABILIDADE DE EPI (NR-06)*`,
+    ``,
+    `📋 *Protocolo:* ${delivery.protocol}`,
+    `📅 *Data/Hora:* ${formatDateBR(delivery.deliveredAt)} às ${delivery.deliveredTime || '09:30'}`,
+    `👤 *Colaborador:* ${delivery.employeeNameSnapshot} (Mat. ${delivery.matriculaSnapshot})`,
+    `💼 *Cargo/Depto:* ${delivery.roleNameSnapshot} · ${delivery.departmentNameSnapshot}`,
+    `🦺 *Responsável SESMT:* ${delivery.deliveredBy}`,
+    ``,
+    `*EQUIPAMENTOS ENTREGUES (${totalQty} unidade${totalQty === 1 ? '' : 's'}):*`,
+    itemsBlock,
+    ``,
+    `*TERMO DE RESPONSABILIDADE & CONFORMIDADE LEGAL (NR-06 / CLT ART. 158 / LGPD)*`,
+    `1. Declaro ter recebido gratuitamente da *Expresso Planalto* os Equipamentos de Proteção Individual acima discriminados, em perfeitas condições de uso, bem como treinamento sobre utilização adequada, guarda e higienização.`,
+    `2. Comprometo-me a utilizá-los exclusivamente para a finalidade a que se destinam, responsabilizando-me pela guarda e conservação e comunicando ao SESMT qualquer alteração que os torne impróprios para uso (NR-06, item 6.6.1).`,
+    `3. *Validade Eletrônica & LGPD:* Este aceite foi autenticado via biometria facial com prova de vida (Liveness 3D), constituindo assinatura eletrônica avançada nos termos da Lei nº 14.063/2020. Os dados biométricos são isolados em cofre seguro (Art. 11 da LGPD) e este registro é imutável em banco de dados auditável.`,
+    ``,
+    `✅ *SELO BIOMÉTRICO FACE ID APROVADO*`,
+    `Liveness Check: APROVADO | Assinante: ${delivery.employeeNameSnapshot}`,
+    `SHA-256: ${delivery.biometriaHash}`
+  ].join('\n');
+}
+
+function sendTermoViaWhatsApp(deliveryId) {
+  const delivery = appState.deliveries.find(d => d.id === deliveryId);
+  if (!delivery) return;
+  const emp = appState.employees.find(e => e.id === delivery.employeeId);
+  if (!emp) return;
+
+  const phoneDigits = normalizeBrazilWhatsApp(emp.whatsapp);
+  if (phoneDigits.length < 12) {
+    showToast('WhatsApp não cadastrado', `Informe o número de WhatsApp de ${emp.name} antes de enviar o Termo.`, 'warning');
+    openEditContactModal(emp.id, delivery.id);
+    return;
+  }
+
+  const text = buildTermoWhatsAppMessage(delivery, emp);
+  const waUrl = `https://wa.me/${phoneDigits}?text=${encodeURIComponent(text)}`;
+
+  const now = new Date();
+  delivery.whatsappSent = true;
+  delivery.whatsappSentAt = `${getTodayISO()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  saveAppState(appState);
+
+  window.open(waUrl, '_blank', 'noopener,noreferrer');
+  showToast(
+    `Abrindo WhatsApp para ${emp.name}!`,
+    `Termo de Responsabilidade NR-06 (${delivery.protocol}) pronto para envio ao número ${emp.whatsapp}.`,
+    'success'
+  );
+}
+
+async function copyTermoText(deliveryId) {
+  const delivery = appState.deliveries.find(d => d.id === deliveryId);
+  if (!delivery) return;
+  const emp = appState.employees.find(e => e.id === delivery.employeeId);
+  const text = buildTermoWhatsAppMessage(delivery, emp);
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('Termo Copiado!', 'Texto completo do Termo NR-06 copiado para a área de transferência.', 'info');
+  } catch (_) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showToast('Termo Copiado!', 'Texto completo do Termo NR-06 copiado para a área de transferência.', 'info');
+  }
 }
 
 // ============================================================================
@@ -2450,6 +2541,25 @@ function renderOfficialTermoHTML(delivery, emp) {
           ${qr}
         </div>
       </div>
+
+      <!-- Ação Direta: Enviar Termo de Responsabilidade no WhatsApp do Funcionário -->
+      <div class="no-print mt-5 pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-emerald-50/70 -mx-4 sm:-mx-7 -mb-4 sm:-mb-7 px-4 sm:px-7 py-4 rounded-b-xl">
+        <div class="min-w-0">
+          <div class="text-xs font-display font-bold text-emerald-950">Enviar Termo de Responsabilidade & Conformidade Legal ao Funcionário</div>
+          <div class="text-[11px] text-emerald-800/80 font-mono mt-0.5 truncate">WhatsApp cadastrado: <strong>${escapeHtml(emp.whatsapp || 'Não informado')}</strong></div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button onclick="sendTermoViaWhatsApp('${delivery.id}')" class="w-full sm:w-auto justify-center min-h-[42px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-navy-950 font-display font-extrabold text-xs flex items-center gap-1.5 shadow-sm transition whitespace-nowrap">
+            <span>💬 Enviar Termo via WhatsApp</span>
+          </button>
+          <button onclick="openEditContactModal('${emp.id}', '${delivery.id}')" class="min-h-[40px] sm:min-h-0 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-semibold text-xs transition whitespace-nowrap">
+            ✏️ Editar WhatsApp
+          </button>
+          <button onclick="copyTermoText('${delivery.id}')" class="min-h-[40px] sm:min-h-0 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-semibold text-xs transition whitespace-nowrap">
+            📋 Copiar Texto
+          </button>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -2509,9 +2619,14 @@ function renderWhatsAppPreviewHTML(delivery, emp) {
       </div>
 
       <!-- Dispatch Footer -->
-      <div class="bg-white px-3.5 sm:px-4 py-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-500">
-        <span class="text-emerald-700 font-semibold">✓ Registrado em epi.notificacoes_log</span>
-        <span class="font-mono">WA-MSG-${delivery.protocol.slice(-6)}</span>
+      <div class="bg-white px-3.5 sm:px-4 py-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div class="flex items-center gap-2">
+          <span class="text-emerald-700 font-semibold">✓ Destinatário: ${escapeHtml(emp.whatsapp)}</span>
+          <button onclick="openEditContactModal('${emp.id}', '${delivery.id}')" class="text-cyan-700 hover:underline font-semibold">✏️ Editar nº</button>
+        </div>
+        <button onclick="sendTermoViaWhatsApp('${delivery.id}')" class="w-full sm:w-auto justify-center min-h-[38px] sm:min-h-0 px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-navy-950 font-display font-extrabold text-xs flex items-center gap-1.5 shadow-sm transition whitespace-nowrap">
+          <span>💬 Enviar Termo Agora no WhatsApp</span>
+        </button>
       </div>
     </div>
   `;
@@ -2847,9 +2962,12 @@ function renderEmployeeDetailView(empId) {
                   : `<span class="px-2.5 py-0.5 rounded-full bg-cyan-50 text-cyan-700 border border-cyan-200 text-[11px] font-semibold">🆕 Foto será salva no 1º Face ID</span>`}
               </div>
               <div class="text-sm font-semibold text-slate-700 mt-1">${escapeHtml(role.name)} <span class="text-slate-400 font-normal">·</span> <span class="text-slate-500 font-normal">${escapeHtml(dept.name)}</span></div>
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-xs text-slate-500 font-mono">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-1.5 text-xs text-slate-500 font-mono">
                 <span class="break-words sm:break-normal">✉️ ${escapeHtml(emp.email)}</span>
-                <span class="whitespace-nowrap">💬 ${escapeHtml(emp.whatsapp)}</span>
+                <span class="whitespace-nowrap text-emerald-700 font-semibold">💬 ${escapeHtml(emp.whatsapp)}</span>
+                <button onclick="openEditContactModal('${emp.id}')" class="font-sans px-2 py-0.5 rounded-md bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200 text-[11px] font-semibold text-slate-600 transition">
+                  ✏️ Editar WhatsApp / E-mail
+                </button>
               </div>
             </div>
           </div>
@@ -3070,10 +3188,13 @@ function openTermoModal(deliveryId, initialTab = 'termo') {
           <div class="text-[11px] text-slate-300 truncate">Cargo: ${escapeHtml(delivery.roleNameSnapshot)} · ${formatDateBR(delivery.deliveredAt)}</div>
         </div>
         <div class="flex items-center gap-2 shrink-0">
+          <button onclick="sendTermoViaWhatsApp('${delivery.id}')" class="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-navy-950 font-extrabold text-xs transition whitespace-nowrap">
+            💬 <span class="hidden sm:inline">Enviar </span>WhatsApp
+          </button>
           <button onclick="printTermoById('${delivery.id}')" class="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-navy-950 font-bold text-xs transition whitespace-nowrap">
             🖨️ <span class="hidden sm:inline">Imprimir / </span>PDF
           </button>
-          <button onclick="closeModal()" class="min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center">
+          <button onclick="closeModal()" class="min-h-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
           </button>
         </div>
@@ -3082,13 +3203,18 @@ function openTermoModal(deliveryId, initialTab = 'termo') {
       <div class="px-3 sm:px-5 pt-2.5 sm:pt-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div class="grid grid-cols-3 sm:flex items-center gap-1 w-full sm:w-auto">
           <button onclick="openTermoModal('${delivery.id}', 'termo')" class="px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs font-bold border-b-2 text-center whitespace-nowrap ${initialTab === 'termo' ? 'border-navy-900 text-navy-900 bg-white rounded-t-lg' : 'border-transparent text-slate-500'}">📄 <span class="sm:hidden">Termo</span><span class="hidden sm:inline">Termo NR-06</span></button>
-          <button onclick="openTermoModal('${delivery.id}', 'whatsapp')" class="px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs font-bold border-b-2 text-center whitespace-nowrap ${initialTab === 'whatsapp' ? 'border-emerald-600 text-emerald-700 bg-white rounded-t-lg' : 'border-transparent text-slate-500'}">💬 <span class="sm:hidden">WhatsApp</span><span class="hidden sm:inline">Reenviar WhatsApp</span></button>
+          <button onclick="openTermoModal('${delivery.id}', 'whatsapp')" class="px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs font-bold border-b-2 text-center whitespace-nowrap ${initialTab === 'whatsapp' ? 'border-emerald-600 text-emerald-700 bg-white rounded-t-lg' : 'border-transparent text-slate-500'}">💬 <span class="sm:hidden">WhatsApp</span><span class="hidden sm:inline">Enviar WhatsApp</span></button>
           <button onclick="openTermoModal('${delivery.id}', 'email')" class="px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs font-bold border-b-2 text-center whitespace-nowrap ${initialTab === 'email' ? 'border-cyan-600 text-cyan-700 bg-white rounded-t-lg' : 'border-transparent text-slate-500'}">✉️ <span class="sm:hidden">E-mail</span><span class="hidden sm:inline">Reenviar E-mail</span></button>
         </div>
-        ${initialTab !== 'termo' ? `
-          <button onclick="showToast('Comprovante Reenviado!', 'Protocolo ${delivery.protocol} reenviado via ${initialTab === 'whatsapp' ? 'WhatsApp' : 'E-mail'} para ${escapeHtml(emp.name)}.', 'success')"
+        ${initialTab === 'whatsapp' ? `
+          <button onclick="sendTermoViaWhatsApp('${delivery.id}')"
+            class="mb-2 sm:mb-1.5 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-3.5 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-navy-950 text-xs font-extrabold whitespace-nowrap">
+            💬 Enviar Termo via WhatsApp Agora
+          </button>
+        ` : initialTab === 'email' ? `
+          <button onclick="showToast('Comprovante Reenviado!', 'Protocolo ${delivery.protocol} reenviado via E-mail para ${escapeHtml(emp.name)}.', 'success')"
             class="mb-2 sm:mb-1.5 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap">
-            Disparar Reenvio Agora
+            Disparar Reenvio E-mail
           </button>
         ` : ''}
       </div>
@@ -3102,6 +3228,84 @@ function openTermoModal(deliveryId, initialTab = 'termo') {
       </div>
     </div>
   `;
+}
+
+function openEditContactModal(empId, returnDeliveryId = null) {
+  const emp = appState.employees.find(e => e.id === empId);
+  if (!emp) return;
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+  root.classList.remove('hidden');
+  root.classList.add('flex');
+
+  root.innerHTML = `
+    <div class="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden animate-view sm:my-auto">
+      <div class="px-5 py-4 bg-navy-900 text-white flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-display font-bold text-sm truncate">Editar Contato · ${escapeHtml(emp.name)}</div>
+          <div class="text-[11px] text-slate-300 font-mono">Mat. ${emp.matricula} · Usado para envio do Termo NR-06</div>
+        </div>
+        <button onclick="closeModal()" class="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="p-5 space-y-4">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1.5">WhatsApp do Funcionário (com DDD)</label>
+          <input id="edit-contact-whatsapp" type="tel" value="${escapeHtml(emp.whatsapp || '')}" placeholder="(61) 99999-9999"
+            class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/25 outline-none text-sm font-mono" />
+          <p class="text-[11px] text-slate-500 mt-1">Ex.: (11) 98765-4321 — o código +55 do Brasil é adicionado automaticamente.</p>
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1.5">E-mail do Funcionário</label>
+          <input id="edit-contact-email" type="email" value="${escapeHtml(emp.email || '')}" placeholder="nome@expressoplanalto.com.br"
+            class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/25 outline-none text-sm" />
+        </div>
+        <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
+          <button onclick="closeModal()" class="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-600">Cancelar</button>
+          <button onclick="saveEmployeeContact('${emp.id}', ${returnDeliveryId ? `'${returnDeliveryId}'` : 'null'}, false)" class="min-h-[42px] px-4 py-2 rounded-xl bg-navy-900 hover:bg-navy-800 text-white text-xs font-bold">
+            Salvar Contato
+          </button>
+          ${returnDeliveryId ? `
+            <button onclick="saveEmployeeContact('${emp.id}', '${returnDeliveryId}', true)" class="min-h-[42px] px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-navy-950 text-xs font-extrabold">
+              💬 Salvar & Enviar Termo
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function saveEmployeeContact(empId, returnDeliveryId = null, sendNow = false) {
+  const emp = appState.employees.find(e => e.id === empId);
+  if (!emp) return;
+  const waInput = document.getElementById('edit-contact-whatsapp');
+  const emailInput = document.getElementById('edit-contact-email');
+  const rawWa = waInput ? waInput.value.trim() : '';
+  const rawEmail = emailInput ? emailInput.value.trim() : '';
+  const digits = rawWa.replace(/\D/g, '');
+  if (digits.length < 10) {
+    showToast('Número incompleto', 'Digite o WhatsApp com DDD (mínimo 10 dígitos).', 'warning');
+    return;
+  }
+  // Formata visualmente como (DD) 9XXXX-XXXX se tiver 11 dígitos (ou 13 com 55)
+  const local = (digits.startsWith('55') && digits.length >= 12) ? digits.slice(2) : digits;
+  if (local.length === 11) {
+    emp.whatsapp = `(${local.slice(0, 2)}) ${local.slice(2, 7)}-${local.slice(7)}`;
+  } else if (local.length === 10) {
+    emp.whatsapp = `(${local.slice(0, 2)}) ${local.slice(2, 6)}-${local.slice(6)}`;
+  } else {
+    emp.whatsapp = rawWa;
+  }
+  if (rawEmail) emp.email = rawEmail;
+  saveAppState(appState);
+  closeModal();
+  renderAll();
+  showToast('Contato Atualizado!', `WhatsApp de ${emp.name} salvo como ${emp.whatsapp}.`, 'success');
+  if (sendNow && returnDeliveryId) {
+    sendTermoViaWhatsApp(returnDeliveryId);
+  }
 }
 
 function openChangeRoleModal(empId) {
